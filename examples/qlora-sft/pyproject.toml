@@ -1,0 +1,12 @@
+[project]
+name = "qlora-sft-example"
+version = "0.1.0"
+requires-python = ">=3.12"
+# torch is not listed on purpose: on a pod it comes from the image (Forge drops it from the install).
+dependencies = ["transformers>=5", "peft>=0.17", "bitsandbytes>=0.45", "accelerate>=1.0"]
+
+[tool.uv]
+package = false
+# Lock against the torch the pod image ships (runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404 -> 2.8.0),
+# so every other version in uv.lock is one that works with it.
+constraint-dependencies = ["torch==2.8.0"]

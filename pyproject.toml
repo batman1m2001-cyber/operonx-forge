@@ -1,0 +1,24 @@
+[project]
+name = "operonx-forge"
+version = "0.1.0"
+description = "Run your own training code on rented GPUs, keep what it produces in a registry."
+requires-python = ">=3.11"
+dependencies = ["boto3>=1.35.70", "httpx>=0.27", "pathspec>=0.12"]
+
+[project.scripts]
+forge = "operonx_forge.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["operonx_forge"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: talks to real R2/RunPod (costs money for pods); run with -m live"]
+addopts = "-m 'not live'"

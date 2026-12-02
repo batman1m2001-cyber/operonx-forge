@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --series-1: #257de0; --link: #1b64be;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --good-text: #006c10; --critical-text: #b42324;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --link: #6aabf1;
+    --good-text: #53c556; --critical-text: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { display: flex; align-items: center; gap: 24px; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+header h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+nav { display: flex; gap: 4px; }
+nav a { padding: 5px 10px; border-radius: 6px; color: var(--ink-2); }
+nav a.on { background: var(--page); color: var(--ink); font-weight: 600; }
+nav a:hover { text-decoration: none; color: var(--ink); }
+.money { margin-left: auto; display: flex; gap: 18px; align-items: center; color: var(--ink-2); font-size: 13px; }
+.money b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+main { max-width: 1180px; margin: 0 auto; padding: 20px; }
+h2 { font-size: 18px; margin: 4px 0 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); margin: 24px 0 8px; font-weight: 600; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--ink-2); font-size: 12px; padding: 8px 12px; border-bottom: 1px solid var(--grid); }
+td { padding: 8px 12px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+tbody tr.click { cursor: pointer; }
+tbody tr.click:hover td { background: var(--page); }
+.num { text-align: right; }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.dim { color: var(--ink-2); }
+.err { color: var(--critical-text); }
+.state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.state i { font-style: normal; width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 10px; color: #fff; font-weight: 700; }
+.state.good i { background: var(--good); }
+.state.critical i { background: var(--critical); }
+.state.warning i { background: var(--warning); color: #0b0b0b; }
+.state.serious i { background: var(--serious); }
+.state.live i { background: transparent; border: 2px solid var(--series-1); }
+.state.live i::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--series-1); animation: pulse 1.4s infinite; }
+.state.idle i { background: transparent; border: 2px solid var(--axis); }
+@keyframes pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .state.live i::after { animation: none; } }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); background: var(--surface); border-radius: 10px; overflow: hidden; border: 1px solid var(--border); margin: 0; }
+/* each cell draws its right and bottom rule; the -1px margin tucks the outer ones under the card's edge */
+.facts div { padding: 10px 14px; border-right: 1px solid var(--grid); border-bottom: 1px solid var(--grid); margin: 0 -1px -1px 0; }
+.facts dt { font-size: 12px; color: var(--ink-2); }
+.facts dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); cursor: pointer; }
+button:hover { background: var(--page); }
+button:disabled { opacity: .5; cursor: default; }
+button.danger { color: var(--critical-text); border-color: color-mix(in srgb, var(--critical) 45%, transparent); }
+pre { margin: 0; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; max-height: 520px; overflow: auto; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 13px; }
+.kv > :nth-child(odd) { color: var(--ink-2); }
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+.chart { position: relative; padding: 12px 14px 8px; }
+.chart .title { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
+.chart .title span { font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart svg:focus { outline: 2px solid var(--series-1); outline-offset: 2px; border-radius: 4px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 4px 14px rgba(0,0,0,.12); border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: nowrap; display: none; }
+.tip b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.tip .k { display: inline-block; width: 12px; height: 2px; background: var(--series-1); vertical-align: middle; margin-right: 6px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 9px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 20; max-width: 80vw; }
+.empty { padding: 28px; text-align: center; color: var(--ink-2); }
+.pill { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border); color: var(--ink-2); }
+details summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+.dep { padding: 16px; margin-bottom: 12px; }
+.dep .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.dep .top .name { font-size: 16px; font-weight: 600; }
+.dep .top .row { margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Forge</h1>
+  <nav id="nav">
+    <a href="#/runs" data-page="runs">Runs</a>
+    <a href="#/models" data-page="models">Models</a>
+    <a href="#/endpoints" data-page="endpoints">Endpoints</a>
+  </nav>
+  <div class="money" id="money"></div>
+</header>
+<main id="main"></main>
+<div class="toast" id="toast" role="status"></div>
+<script>
+"use strict";
+// ---------- small helpers (all server text goes in with textContent, never innerHTML)
+const $ = (s) => document.querySelector(s);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k instanceof Node ? k : String(k));
+  return el;
+}
+const svgNS = "http://www.w3.org/2000/svg";
+function s(tag, attrs) { const el = document.createElementNS(svgNS, tag); for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v); return el; }
+async function api(path, opts) {
+  const r = await fetch("/api" + path, opts);
+  const data = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+  if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+  return data;
+}
+const post = (path) => api(path, { method: "POST", headers: { "X-Forge-UI": "1" } });
+function toast(msg, ms = 4000) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = "none", ms); }
+const money = (v) => v == null ? "–" : v < 0.01 && v > 0 ? "$" + v.toFixed(4) : "$" + v.toFixed(v < 1 ? 3 : 2);
+const mb = (b) => b == null ? "–" : b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(b < 1e7 ? 2 : 0) + " MB";
+function ago(t) {
+  if (!t) return "–";
+  const d = Date.now() / 1000 - t, a = Math.abs(d);
+  if (a < 5) return "just now";
+  const v = a < 90 ? Math.round(a) + "s" : a < 5400 ? Math.round(a / 60) + " min" : a < 172800 ? (a / 3600).toFixed(1) + " h" : Math.round(a / 86400) + " d";
+  return d >= 0 ? v + " ago" : "in " + v;
+}
+const when = (t) => t ? new Date(t * 1000).toLocaleString() : "–";
+const dur = (sec) => sec == null ? "–" : sec < 90 ? Math.round(sec) + " s" : sec < 5400 ? (sec / 60).toFixed(1) + " min" : (sec / 3600).toFixed(2) + " h";
+const fmtNum = (v) => typeof v !== "number" ? String(v) : Math.abs(v) >= 1000 || Number.isInteger(v) ? v.toLocaleString() : Math.abs(v) >= 1 ? v.toFixed(3) : v.toPrecision(4);
+
+const STATES = {
+  succeeded: ["good", "✓"], failed: ["critical", "✕"], crashed: ["critical", "✕"], lost: ["critical", "?"],
+  deadline: ["serious", "⏱"], cancelled: ["warning", "■"], no_capacity: ["warning", "!"],
+  ready: ["good", "✓"], down: ["idle", ""], new: ["idle", ""],
+};
+function stateBadge(st) {
+  const [cls, icon] = STATES[st] || ["live", ""];
+  return h("span", { class: "state " + cls }, h("i", { "aria-hidden": "true" }, icon), st || "?");
+}
+
+// ---------- header: what is costing money right now
+async function refreshMoney() {
+  try {
+    const m = await api("/summary");
+    const el = $("#money"); el.replaceChildren();
+    el.append(h("span", {}, "pods ", h("b", {}, String(m.pods.length))));
+    el.append(h("span", {}, "burning ", h("b", {}, money(m.burn_per_h) + "/h")));
+    if (m.balance != null) el.append(h("span", {}, "balance ", h("b", {}, "$" + m.balance.toFixed(2))));
+    const sy = m.sync || {};
+    const acts = (sy.killed || []).length + Object.keys(sy.registered || {}).length;
+    el.append(h("span", { title: sy.error ? "sync failed: " + sy.error : "the reconciler: kills stray pods, registers finished runs, zeroes pinned endpoint workers" },
+      "sync ", h("b", { class: sy.error ? "err" : "" }, sy.error ? "failed" : sy.at ? ago(sy.at) : "–"), acts ? ` (${acts} actions)` : ""));
+    el.append(h("button", { onclick: async (e) => { e.target.disabled = true; try { const r = await post("/sync"); toast(syncText(r)); route(); } catch (x) { toast("sync: " + x.message); } e.target.disabled = false; } }, "Sync now"));
+  } catch (e) { $("#money").textContent = "can't reach Forge: " + e.message; }
+}
+function syncText(r) {
+  const parts = [];
+  for (const k of r.killed || []) parts.push(`deleted pod ${k.pod} (${k.reason})`);
+  for (const [rid, d] of Object.entries(r.registered || {})) parts.push(`run ${rid}: registered ${Object.values(d).join(", ")}`);
+  for (const e of r.endpoints || []) if (e.action !== "none") parts.push(`endpoint ${e.endpoint}: ${e.action}`);
+  return parts.length ? parts.join(" · ") : "sync: nothing to do";
+}
+
+// ---------- pages
+let timers = [];
+function every(ms, fn) { timers.push(setInterval(fn, ms)); }
+function clearTimers() { timers.forEach(clearInterval); timers = []; }
+
+async function pageRuns(main) {
+  main.append(h("h2", {}, "Runs"));
+  const box = h("div", { class: "card" }, h("div", { class: "empty" }, "loading…"));
+  main.append(box);
+  const load = async () => {
+    const runs = await api("/runs?n=60");
+    if (!runs.length) return box.replaceChildren(h("div", { class: "empty" }, "No runs yet. Start one with ", h("span", { class: "mono" }, "forge run"), " in a training project."));
+    box.replaceChildren(h("table", {},
+      h("thead", {}, h("tr", {}, ["run", "job", "state", "GPU", "cost", "started", "result"].map((c, i) => h("th", { class: i === 4 ? "num" : "" }, c)))),
+      h("tbody", {}, runs.map((r) => h("tr", { class: "click", onclick: () => location.hash = "#/run/" + r.run_id },
+        h("td", { class: "mono" }, h("a", { href: "#/run/" + r.run_id }, r.run_id)),
+        h("td", {}, r.job, h("span", { class: "dim" }, " · " + r.project)),
+        h("td", {}, stateBadge(r.state)),
+        h("td", {}, r.gpu || "–", r.price ? h("span", { class: "dim" }, ` $${r.price}/h`) : ""),
+        h("td", { class: "num" }, money(r.cost_usd)),
+        h("td", { class: "dim" }, ago(r.created_at)),
+        h("td", {}, r.final
+          ? (r.error ? h("span", { class: "err" }, r.error.slice(0, 90)) : Object.values(r.registered || {}).map((v) => h("a", { href: "#/model/" + v.split("@")[0], onclick: (e) => e.stopPropagation() }, v + " ")))
+          : h("span", { class: "dim" }, r.heartbeat_at ? "heartbeat " + ago(r.heartbeat_at) : "")),
+      )))));
+  };
+  await load(); every(10000, load);
+}
+
+async function pageRun(main, id) {
+  const head = h("h2", {}, h("span", { class: "mono" }, id));
+  const facts = h("div"), charts = h("div"), logBox = h("pre", {}), logWrap = h("div", { class: "log" }, logBox);
+  main.append(h("div", { class: "dim" }, h("a", { href: "#/runs" }, "← Runs")), head, facts, charts, h("h3", {}, "Log"), logWrap);
+  let offset = 0, final = false, metricsLen = -1;
+  const loadLog = async () => {
+    const r = await api(`/runs/${id}/log?offset=${offset}`);
+    if (r.text) {
+      const stick = logWrap.scrollTop + logWrap.clientHeight >= logWrap.scrollHeight - 30;
+      logBox.append(r.text); offset = r.offset;
+      if (stick) logWrap.scrollTop = logWrap.scrollHeight;
+    } else if (!offset) logBox.textContent = "(no log yet)";
+  };
+  const load = async () => {
+    const d = await api("/runs/" + id); const i = d.info, sp = d.spec;
+    final = i.final;
+    head.replaceChildren(h("span", { class: "mono" }, id), stateBadge(i.state),
+      !i.final ? h("button", { class: "danger", onclick: async (e) => {
+        if (!confirm(`Cancel run ${id}? Its pod is deleted now. A cancelled run uploads no final checkpoint; resume starts from the last synced one.`)) return;
+        e.target.disabled = true;
+        try { await post(`/runs/${id}/cancel`); toast("cancelled"); load(); refreshMoney(); } catch (x) { toast("cancel: " + x.message); e.target.disabled = false; }
+      } }, "Cancel run") : "");
+    const f = [
+      ["job", `${i.job} · ${i.project}`], ["GPU", i.gpu ? `${i.gpu} (${i.cloud}) $${i.price}/h` : "–"],
+      ["cost", money(i.cost_usd)], ["created", when(i.created_at)],
+      i.final ? ["ended", when(i.ended_at)] : ["deadline", i.deadline_at ? ago(i.deadline_at) + " (" + when(i.deadline_at) + ")" : "–"],
+      i.final ? null : ["heartbeat", ago(i.heartbeat_at)],
+      ["code", sp.code ? sp.code.slice(0, 12) : "–"], ["pod", i.pod_id || "–"],
+      i.resume_from ? ["resumed from", h("a", { href: "#/run/" + i.resume_from, class: "mono" }, i.resume_from)] : null,
+    ].filter(Boolean);
+    const grid = h("dl", { class: "facts" }, f.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))));
+    const extra = [];
+    if (i.error) extra.push(h("h3", {}, "Error"), h("div", { class: "card", style: "padding:12px 14px" }, h("pre", { class: "err" }, i.error)));
+    const outs = Object.entries(i.outputs || {});
+    if (outs.length) extra.push(h("h3", {}, "Outputs"), h("div", { class: "card" }, h("table", {}, h("tbody", {}, outs.map(([n, o]) => {
+      const reg = (i.registered || {})[n];
+      return h("tr", {}, h("td", {}, n), h("td", { class: "dim" }, o.kind), h("td", { class: "num" }, mb(o.bytes)), h("td", { class: "num dim" }, (o.files ?? "–") + " files"),
+        h("td", {}, reg ? h("a", { href: "#/model/" + reg.split("@")[0] }, reg) : h("span", { class: "dim" }, i.final ? "not registered" : "")));
+    })))));
+    extra.push(h("h3", {}, "Params and inputs"), h("div", { class: "card", style: "padding:12px 14px" }, h("div", { class: "kv mono" },
+      Object.entries(sp.params || {}).flatMap(([k, v]) => [h("span", {}, k), h("span", {}, JSON.stringify(v))]),
+      Object.entries(sp.inputs || {}).flatMap(([k, v]) => [h("span", {}, "input " + k), h("span", {}, v.ref || JSON.stringify(v))]))));
+    const tm = Object.entries(i.timings || {});
+    if (tm.length) extra.push(h("details", { style: "margin-top:12px" }, h("summary", {}, "timings"), h("div", { class: "kv mono", style: "margin-top:8px" }, tm.flatMap(([k, v]) => [h("span", {}, k), h("span", {}, dur(v))]))));
+    facts.replaceChildren(grid, ...extra);
+    if (d.metrics.length !== metricsLen) { metricsLen = d.metrics.length; charts.replaceChildren(...metricCharts(d.metrics)); }
+  };
+  await Promise.all([load(), loadLog()]);
+  logWrap.scrollTop = logWrap.scrollHeight;
+  every(4000, async () => { if (!final) { await loadLog(); await load(); } });
+}
+
+// one small line chart per metric (one series each: the title names it, no legend)
+function metricCharts(rows) {
+  if (!rows.length) return [];
+  const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => k !== "step" && k !== "t" && rows.some((r) => typeof r[k] === "number"));
+  if (!keys.length) return [];
+  const showTable = h("button", { onclick: () => { tbl.hidden = !tbl.hidden; showTable.textContent = tbl.hidden ? "Show as table" : "Hide table"; } }, "Show as table");
+  const tbl = h("div", { class: "card", hidden: true, style: "max-height:320px;overflow:auto;margin-top:12px" }, h("table", {},
+    h("thead", {}, h("tr", {}, h("th", {}, "step"), keys.map((k) => h("th", { class: "num" }, k)))),
+    h("tbody", {}, rows.slice(-500).map((r, n) => h("tr", {}, h("td", {}, r.step ?? n), keys.map((k) => h("td", { class: "num" }, r[k] == null ? "" : fmtNum(r[k]))))))));
+  return [h("h3", { class: "row" }, "Metrics", h("span", { class: "dim", style: "text-transform:none;letter-spacing:0;font-weight:400" }, `${rows.length} points`)),
+    h("div", { class: "charts" }, keys.map((k) => lineChart(k, rows.map((r, n) => ({ x: r.step ?? n, y: r[k] })).filter((p) => typeof p.y === "number" && isFinite(p.y))))),
+    h("div", { style: "margin-top:8px" }, showTable), tbl];
+}
+function niceTicks(lo, hi, n = 3) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0)), step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= step0);
+  const a = Math.floor(lo / step) * step, out = [];
+  for (let v = a; v <= hi + step * 0.5; v += step) out.push(+v.toPrecision(12));
+  return out;
+}
+function lineChart(name, pts) {
+  const W = 340, H = 150, L = 44, R = 10, T = 8, B = 22;
+  let draw = pts;
+  if (pts.length > 600) { const k = Math.ceil(pts.length / 600); draw = pts.filter((_, n) => n % k === 0 || n === pts.length - 1); }
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs) === x0 ? x0 + 1 : Math.max(...xs);
+  const yt = niceTicks(Math.min(...ys), Math.max(...ys));
+  const y0 = yt[0], y1 = yt[yt.length - 1];
+  const X = (x) => L + (x - x0) / (x1 - x0) * (W - L - R), Y = (y) => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", tabindex: "0", "aria-label": `${name} over ${pts.length} steps, last ${fmtNum(ys[ys.length - 1])}` });
+  for (const v of yt) {
+    svg.append(s("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "var(--grid)", "stroke-width": 1 }));
+    const t = s("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end", "font-size": 10.5, fill: "var(--ink-2)" }); t.textContent = fmtNum(v); svg.append(t);
+  }
+  svg.append(s("line", { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: "var(--axis)", "stroke-width": 1 }));
+  for (const [v, anchor] of [[x0, "start"], [x1, "end"]]) { const t = s("text", { x: X(v), y: H - 6, "text-anchor": anchor, "font-size": 10.5, fill: "var(--ink-2)" }); t.textContent = fmtNum(v); svg.append(t); }
+  svg.append(s("path", { d: draw.map((p, n) => (n ? "L" : "M") + X(p.x).toFixed(1) + "," + Y(p.y).toFixed(1)).join(""), fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  const cross = s("line", { y1: T, y2: H - B, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" });
+  const dot = s("circle", { r: 4, fill: "var(--series-1)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden" });
+  const hit = s("rect", { x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent" });
+  svg.append(cross, dot, hit);
+  const tip = h("div", { class: "tip" });
+  const box = h("div", { class: "card chart" }, h("div", { class: "title" }, name, h("span", {}, "last " + fmtNum(ys[ys.length - 1]))), svg, tip);
+  let cur = pts.length - 1;
+  const show = (n) => {
+    cur = Math.max(0, Math.min(pts.length - 1, n)); const p = pts[cur];
+    cross.setAttribute("x1", X(p.x)); cross.setAttribute("x2", X(p.x)); dot.setAttribute("cx", X(p.x)); dot.setAttribute("cy", Y(p.y));
+    cross.setAttribute("visibility", "visible"); dot.setAttribute("visibility", "visible");
+    tip.replaceChildren(h("b", {}, fmtNum(p.y)), h("br"), h("span", { class: "k" }), h("span", { class: "dim" }, `${name} · step ${p.x}`));
+    tip.style.display = "block";
+    const r = svg.getBoundingClientRect(), px = X(p.x) / W * r.width;
+    tip.style.left = Math.min(Math.max(px + 14 - 0, 8), r.width - tip.offsetWidth + 6) + "px"; tip.style.top = "30px";
+  };
+  const hide = () => { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); tip.style.display = "none"; };
+  const nearest = (ev) => {
+    const r = svg.getBoundingClientRect(), x = x0 + ((ev.clientX - r.left) / r.width * W - L) / (W - L - R) * (x1 - x0);
+    let lo = 0, hi = pts.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (pts[m].x < x) lo = m; else hi = m; }
+    return Math.abs(pts[lo].x - x) <= Math.abs(pts[hi].x - x) ? lo : hi;
+  };
+  hit.addEventListener("pointermove", (ev) => show(nearest(ev)));
+  hit.addEventListener("pointerleave", hide);
+  svg.addEventListener("focus", () => show(cur)); svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", (ev) => { if (ev.key === "ArrowLeft") { show(cur - 1); ev.preventDefault(); } if (ev.key === "ArrowRight") { show(cur + 1); ev.preventDefault(); } });
+  return box;
+}
+
+async function pageModels(main) {
+  main.append(h("h2", {}, "Models and datasets"));
+  const rows = await api("/models");
+  if (!rows.length) return main.append(h("div", { class: "card empty" }, "The registry is empty."));
+  main.append(h("div", { class: "card" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["name", "kind", "latest", "versions", "size", "created", "aliases"].map((c, n) => h("th", { class: n >= 2 && n <= 4 ? "num" : "" }, c)))),
+    h("tbody", {}, rows.map((m) => h("tr", { class: "click", onclick: () => location.hash = "#/model/" + m.name },
+      h("td", {}, h("a", { href: "#/model/" + m.name }, m.name)), h("td", { class: "dim" }, m.kind),
+      h("td", { class: "num" }, "v" + m.latest), h("td", { class: "num" }, m.versions), h("td", { class: "num" }, mb(m.bytes)),
+      h("td", { class: "dim" }, ago(m.created_at)),
+      h("td", {}, Object.entries(m.aliases || {}).map(([a, v]) => h("span", { class: "pill" }, `${a} → v${v}`)))))))));
+}
+
+async function pageModel(main, name) {
+  const d = await api("/models/" + encodeURIComponent(name));
+  const aliasOf = (v) => Object.entries(d.aliases).filter(([, x]) => x === v).map(([a]) => h("span", { class: "pill" }, a));
+  main.append(h("div", { class: "dim" }, h("a", { href: "#/models" }, "← Models")), h("h2", {}, name));
+  for (const m of d.versions) {
+    const lin = m.lineage || {};
+    const facts = [
+      ["kind", m.kind], ["size", `${mb(m.bytes)} · ${m.file_count} files`], ["created", when(m.created_at)],
+      m.base ? ["base", m.base] : null,
+      lin.run_id ? ["run", h("a", { href: "#/run/" + lin.run_id, class: "mono" }, lin.run_id)] : ["source", "pushed by hand"],
+      lin.gpu ? ["GPU", `${lin.gpu} (${lin.cloud}) $${lin.price}/h`] : null,
+      lin.cost_usd != null ? ["run cost", money(lin.cost_usd) + (lin.job_s ? ` · job ${dur(lin.job_s)}` : "")] : null,
+      lin.code ? ["code", lin.code.slice(0, 12)] : null,
+      ["content", (m.content_sha || "").slice(0, 16)],
+    ].filter(Boolean);
+    const met = Object.entries(m.metrics || {}).filter(([k]) => k !== "t");  // t: the time the line was logged
+    main.append(h("div", { class: "card", style: "padding:14px 16px;margin-bottom:12px" },
+      h("div", { class: "row", style: "margin-bottom:10px" }, h("b", { style: "font-size:15px" }, `${name}@${m.version}`), aliasOf(m.version)),
+      h("dl", { class: "facts" }, facts.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
+      (lin.params || met.length || lin.inputs) ? h("div", { class: "kv mono", style: "margin-top:12px" },
+        Object.entries(lin.params || {}).flatMap(([k, v]) => [h("span", {}, "param " + k), h("span", {}, JSON.stringify(v))]),
+        Object.entries(lin.inputs || {}).flatMap(([k, v]) => [h("span", {}, "input " + k), h("span", {}, v.ref || JSON.stringify(v))]),
+        met.flatMap(([k, v]) => [h("span", {}, "metric " + k), h("span", {}, fmtNum(v))])) : "",
+      h("details", { style: "margin-top:10px" }, h("summary", {}, `files (${m.file_count})`),
+        h("table", { style: "margin-top:6px" }, h("tbody", {}, m.files.map((f) => h("tr", {}, h("td", { class: "mono" }, f.path), h("td", { class: "num" }, mb(f.size)), h("td", { class: "mono dim" }, (f.sha256 || "").slice(0, 12)))))),
+        m.file_count > m.files.length ? h("div", { class: "dim" }, `… and ${m.file_count - m.files.length} more`) : "")));
+  }
+}
+
+async function pageEndpoints(main) {
+  main.append(h("h2", {}, "Endpoints"));
+  const d = await api("/endpoints");
+  if (!d.available) return main.append(h("div", { class: "card empty" }, "Serving needs RunPod: it has no --local mode."));
+  if (!d.deployments.length) return main.append(h("div", { class: "card empty" }, "No deployments. Create one with ", h("span", { class: "mono" }, "forge serve up <name> --model <ref>"), "."));
+  for (const x of d.deployments) {
+    const w = (x.health || {}).workers || {};
+    const billed = (w.running || 0) + (w.initializing || 0);
+    const workers = x.health ? Object.entries(w).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(", ") || "none" : "–";
+    const live = x.status !== "down" && x.endpoint_id;
+    const act = (label, cls, msg, path, done) => h("button", { class: cls, onclick: async (e) => {
+      if (!confirm(msg)) return; e.target.disabled = true; toast(label + "…", 600000);
+      try { const r = await post(path); toast(done(r)); route(); } catch (err) { toast(label + ": " + err.message); e.target.disabled = false; }
+    } }, label);
+    main.append(h("div", { class: "card dep" },
+      h("div", { class: "top" }, h("span", { class: "name" }, x.name), stateBadge(x.status), h("span", { class: "dim" }, `${x.model} (${x.kind})`),
+        live ? h("div", { class: "row" },
+          act("Warm", "", `Wake ${x.name}? This starts a worker (billed per second, ~$0.58–0.75/h) until ${x.idle_s}s after the last request: usually 2–6 min, about $0.02–0.08.`, `/endpoints/${x.name}/warm`, (r) => `${x.name} is awake (${r.seconds}s)`),
+          act("Take down", "danger", `Delete the endpoint of ${x.name}? Apps using it stop working. The model stays in the registry and on the volume; serve up brings it back.`, `/endpoints/${x.name}/down`, () => `${x.name} is down`)) : ""),
+      h("dl", { class: "facts", style: "margin-top:12px" }, [
+        ["workers now", h("span", {}, workers, billed ? h("b", { class: "err" }, ` · ${billed} billed`) : "")],
+        ["endpoint", x.endpoint_id || "–"], ["GPU pools", (x.pools || []).join(", ")],
+        ["scaling", `0..${x.max_workers} workers, idle ${x.idle_s}s`], ["context", String(x.max_model_len)],
+        ["updated", ago(x.updated_at)],
+      ].map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
+      x.error ? h("pre", { class: "err", style: "margin-top:10px" }, x.error) : "",
+      x.resources_yaml ? h("details", { style: "margin-top:10px" }, h("summary", {}, "operonx resources.yaml"),
+        h("div", { class: "row", style: "margin-top:6px;align-items:flex-start" }, h("pre", { class: "card", style: "padding:10px 12px;flex:1" }, x.resources_yaml),
+          h("button", { onclick: () => navigator.clipboard.writeText(x.resources_yaml).then(() => toast("copied")) }, "Copy"))) : ""));
+  }
+}
+
+// ---------- router
+async function route() {
+  clearTimers();
+  const [, page = "runs", arg] = location.hash.split("/");
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.page === ({ run: "runs", model: "models" }[page] || page)));
+  const main = $("#main"); main.replaceChildren();
+  try {
+    if (page === "run") await pageRun(main, decodeURIComponent(arg));
+    else if (page === "models") await pageModels(main);
+    else if (page === "model") await pageModel(main, decodeURIComponent(arg));
+    else if (page === "endpoints") await pageEndpoints(main);
+    else await pageRuns(main);
+  } catch (e) { main.append(h("div", { class: "card empty err" }, e.message)); }
+}
+window.addEventListener("hashchange", route);
+route(); refreshMoney(); setInterval(refreshMoney, 15000);
+</script>
+</body>
+</html>

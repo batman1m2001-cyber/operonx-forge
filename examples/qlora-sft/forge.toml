@@ -1,0 +1,21 @@
+# A minimal QLoRA fine-tune as a Forge job. Before the first run:
+#   forge push data --name sft-demo        (the dataset goes into the registry)
+#   forge run --dry-run                    (GPUs it would try, worst-case cost)
+
+[project]
+name = "qlora-sft"
+
+[job.sft]
+run = "python train.py"
+max_hours = 0.5
+max_price = 0.35
+min_vram_gb = 8           # Qwen3-0.6B in 4-bit needs ~2 GB; 8 GB leaves room for activations
+checkpoint_every_min = 2
+params = { epochs = 3, lr = 2e-4, batch = 4 }
+
+[job.sft.inputs]
+base = { ref = "hf://Qwen/Qwen3-0.6B", include = ["*.json", "*.safetensors", "*.txt"] }
+data = "dataset://sft-demo@latest"
+
+[job.sft.outputs]
+adapter = { kind = "peft-adapter", base = "base", register = "qwen3-0.6b-sft-demo" }
