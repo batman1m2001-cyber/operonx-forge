@@ -1,6 +1,6 @@
 """LoRA fine-tune of a chat model on a `chat` dataset, with Hugging Face Trainer.
 
-Follows docs/CONVENTION.md of operonx-forge:
+Follows the Forge project standard, https://github.com/batman1m2001-cyber/operonx-forge/blob/main/docs/CONVENTION.md:
   inputs   base  an HF model folder (on a GPU it is loaded in 4-bit: QLoRA)
            data  a dataset folder in the chat format: train.jsonl, optional eval.jsonl
   output   adapter  a peft-adapter (adapter weights + tokenizer + forge.json card)

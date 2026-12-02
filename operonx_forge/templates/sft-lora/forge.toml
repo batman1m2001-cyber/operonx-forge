@@ -1,4 +1,5 @@
-# The only config of this project (docs/CONVENTION.md of operonx-forge). Unknown keys are errors.
+# The only config of this project. Unknown keys are errors.
+# The standard it follows: https://github.com/batman1m2001-cyber/operonx-forge/blob/main/docs/CONVENTION.md
 
 [project]
 name = "{{name}}"

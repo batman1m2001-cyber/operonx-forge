@@ -2,7 +2,7 @@
 
 Builds the `{{name}}` dataset (chat format) from raw question/answer records, as a
 [Forge](https://github.com/batman1m2001-cyber/operonx-forge) project. It follows the Forge project standard
-(`docs/CONVENTION.md` in operonx-forge).
+([the Forge project standard](https://github.com/batman1m2001-cyber/operonx-forge/blob/main/docs/CONVENTION.md)): read its *At a glance* before changing the project.
 
 | File | What it is |
 |---|---|

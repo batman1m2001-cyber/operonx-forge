@@ -1,4 +1,7 @@
-"""Build a `chat` dataset (docs/CONVENTION.md §4 of operonx-forge) from raw question/answer records.
+"""Build a `chat` dataset from raw question/answer records.
+
+Follows the Forge project standard (§4 for the data format):
+https://github.com/batman1m2001-cyber/operonx-forge/blob/main/docs/CONVENTION.md
 
   input   raw      a folder of .jsonl files (or one .jsonl file), one {"question": ..., "answer": ...} per line
   output  dataset  dataset.json + train.jsonl / eval.jsonl / test.jsonl in the chat format

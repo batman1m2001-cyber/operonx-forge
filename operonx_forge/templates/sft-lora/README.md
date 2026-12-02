@@ -1,7 +1,8 @@
 # {{name}}
 
 LoRA chat fine-tune with Hugging Face Trainer, as a [Forge](https://github.com/batman1m2001-cyber/operonx-forge) project.
-It follows the Forge project standard (`docs/CONVENTION.md` in operonx-forge): `forge.toml` is the only config.
+It follows [the Forge project standard](https://github.com/batman1m2001-cyber/operonx-forge/blob/main/docs/CONVENTION.md): read its *At a glance* before changing the project.
+`forge.toml` is the only config.
 
 | File | What it is |
 |---|---|

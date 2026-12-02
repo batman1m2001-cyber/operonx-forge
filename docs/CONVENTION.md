@@ -7,12 +7,72 @@ Most of it is **enforced**. `forge check` proves a project follows it, locally a
 `forge run` refuses code that hasn't passed `forge check`. Rules marked *(checked)* fail the check;
 rules marked *(convention)* are for people and reviews.
 
-Start a new project from a template, which already follows every rule:
+Read **At a glance** first; the numbered sections hold the details, and each item links to its rule.
+To bring a project you already have into the standard, follow §12.
+
+## Getting started
+
+Install the `forge` command once per machine (it needs [uv](https://docs.astral.sh/uv/)), then start
+the project from a template, which already follows every rule:
 
 ```
+uv tool install git+https://github.com/batman1m2001-cyber/operonx-forge
 forge init my-project --template sft-lora     # LoRA chat fine-tune with Hugging Face Trainer
-forge init my-data --template dataset         # a job that builds a dataset
+forge init my-data --template dataset         # a job that builds a chat dataset from raw data
+cd my-project && uv lock && uv sync && forge check
 ```
+
+Training on GPUs and the registry need credentials (R2, RunPod, Hugging Face) in a `.env` file that
+is never committed. The keys are in the repository's `.env.example` and its README. `forge check`
+needs none of them for public models.
+
+## At a glance
+
+A project follows the standard when all of these hold. Those marked ✓ are checked by `forge check`.
+
+**Layout and config**
+- [ ] ✓ `forge.toml`, `pyproject.toml` and `uv.lock` are at the project root ([L1](#1-project-layout)).
+- [ ] ✓ `forge.toml` is valid, with no unknown keys ([§2](#2-forgetoml-the-only-config)). It is the
+      only config: the code takes no command-line flags and reads no other config files.
+- [ ] ✓ The code declares every param it accepts with `params(...)`, and a param it doesn't declare
+      fails ([P2](#3-code-rules)). Every tunable value is one of them, set in `[job.<job>.params]`
+      ([C1](#2-forgetoml-the-only-config)).
+- [ ] ✓ The job has a `[job.<job>.check]` table: tiny params, plus a `file://` or tiny `hf://` stand-in
+      for every registry input ([C2](#2-forgetoml-the-only-config)).
+- [ ] `max_hours` is the real worst case you accept paying for ([C3](#2-forgetoml-the-only-config)).
+- [ ] Real data is not in the repo, only `data/sample/` ([L2](#1-project-layout), [D2](#4-data-format)).
+
+**Code** (through `forge_runtime`, [§3](#3-code-rules))
+- [ ] Inputs come from `inp("<name>")` and outputs go to `out("<name>")`. No hard-coded paths, and
+      no models or data downloaded by the code (P1; an undeclared name fails).
+- [ ] `seed_everything(p["seed"])` is called (P3).
+- [ ] ✓ Checkpoints go into `checkpoint_dir()`, `checkpoint_saved(step)` is called after each one, and
+      the job continues from the newest one on start. With Trainer, `hf_train(trainer)` does all
+      three (P4).
+- [ ] ✓ Metrics are logged with `log_metric(step=<int>, <name>=<number>, ...)` (P5). Use the standard
+      names `loss`, `eval_loss`, `learning_rate`.
+- [ ] ✓ An output holds only the final artifact, in the layout of its kind (P6).
+- [ ] Each output is described with `write_card(...)` (P7).
+- [ ] A failure exits non-zero (P8). Secrets come only from env vars listed in `secrets` (P9).
+
+**Data and outputs** ([§4](#4-data-format), [§5](#5-outputs-what-each-kind-must-contain))
+- [ ] ✓ A dataset is a folder: `dataset.json` (`format` and `description`) plus `train.jsonl`, and
+      optionally `eval.jsonl` and `test.jsonl`. The formats are `chat`, `text`, `preference`,
+      `retrieval` and `custom`.
+- [ ] ✓ An `hf-model` has `config.json`, `*.safetensors` and a tokenizer. A `peft-adapter` has
+      `adapter_config.json` and `adapter_model.safetensors`. No output contains pickles (`*.bin`,
+      `*.pt`, `*.pkl`) or training leftovers (`checkpoint-*/`, optimizer or scheduler state).
+
+**Names** ([§7](#7-names))
+- [ ] ✓ All names use lowercase letters, digits, `.`, `_` and `-`, at most 64 characters.
+- [ ] Models are named `<base>-<task>-<method>` and datasets `<domain>-<task>`. `prod` is what is
+      deployed.
+
+**Every change** ([§11](#11-the-lifecycle-of-a-change))
+```
+forge check  →  forge run --dry-run  →  forge run  →  forge show  →  forge tag <model>@<n> prod  →  forge serve up
+```
+`forge run` refuses code whose current hash hasn't passed `forge check`.
 
 ---
 
@@ -307,3 +367,34 @@ edit code / forge.toml
   → forge tag <model>@<n> prod     promote
   → forge serve up <deployment>    deploy
 ```
+
+## 12. Bringing an existing project to the standard
+
+In this order. Each step is small, and `forge check` tells you what is still missing.
+
+1. **Scaffold:** `forge init /tmp/ref --template sft-lora` (or `dataset`). Copy its `forge.toml`,
+   `.gitignore` and `.forgeignore` into your repo and use them as the starting point.
+2. **Config:**
+   - Move every value from argparse flags, YAML/JSON configs and constants at the top of the script
+     into `[job.<job>.params]`.
+   - Replace the parsing with `p = params(name=default, ...)` (P2).
+   - Delete the old config files.
+3. **Inputs:**
+   - Replace each hard-coded path, and each `from_pretrained("org/model")` that downloads at run
+     time, with an input in `forge.toml` (`hf://`, `dataset://`, `file://`).
+   - In the code, read each one with `inp("<name>")` (P1).
+4. **Data:**
+   - Convert each dataset into a folder with `dataset.json` and `train.jsonl` in one of the formats
+     (§4).
+   - `forge push <folder> --name <domain>-<task>`.
+   - Keep 20–50 rows of it in `data/sample/` and remove the rest of the data from the repo.
+5. **Checkpoints:** with Trainer, set `output_dir=checkpoint_dir()` and call `hf_train(trainer)`.
+   With your own loop, follow the pattern in §3 (P4).
+6. **Metrics and outputs:**
+   - Log metrics with `log_metric` (P5).
+   - Save only the final artifact into `out("<name>")` (P6).
+   - Describe it with `write_card` (P7).
+7. **Dependencies:** create `pyproject.toml` with the torch constraint (E2), run `uv lock && uv sync`,
+   and delete `requirements.txt`.
+8. **Check:** add `[job.<job>.check]` with params that save a checkpoint before the end (for example
+   `max_steps = 4, save_steps = 2`), then run `forge check` until it passes.
