@@ -146,6 +146,11 @@ It shows:
 It can cancel a run, run the reconciler, and warm or take down an endpoint. Starting anything paid
 stays in the CLI. It serves 127.0.0.1 only.
 
+![Runs](docs/screenshots/01-runs.png)
+![A fine-tune run: metrics and log](docs/screenshots/02-run-qlora-sft-succeeded.png)
+
+All pages: [docs/screenshots](docs/screenshots).
+
 ## Tests
 
 ```

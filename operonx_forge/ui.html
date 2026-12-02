@@ -141,6 +141,7 @@ function ago(t) {
 }
 const when = (t) => t ? new Date(t * 1000).toLocaleString() : "–";
 const dur = (sec) => sec == null ? "–" : sec < 90 ? Math.round(sec) + " s" : sec < 5400 ? (sec / 60).toFixed(1) + " min" : (sec / 3600).toFixed(2) + " h";
+const fmtTick = (v) => { const a = Math.abs(v); if (a === 0) return "0"; if (a >= 1e6 || a < 1e-3) return v.toExponential(1).replace("e+", "e"); return String(+v.toPrecision(3)); };
 const fmtNum = (v) => typeof v !== "number" ? String(v) : Math.abs(v) >= 1000 || Number.isInteger(v) ? v.toLocaleString() : Math.abs(v) >= 1 ? v.toFixed(3) : v.toPrecision(4);
 
 const STATES = {
@@ -261,13 +262,16 @@ async function pageRun(main, id) {
 function metricCharts(rows) {
   if (!rows.length) return [];
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => k !== "step" && k !== "t" && rows.some((r) => typeof r[k] === "number"));
+  const series = keys.map((k) => [k, rows.map((r, n) => ({ x: r.step ?? n, y: r[k] })).filter((p) => typeof p.y === "number" && isFinite(p.y))]);
+  const once = series.filter(([, pts]) => pts.length === 1);
   if (!keys.length) return [];
   const showTable = h("button", { onclick: () => { tbl.hidden = !tbl.hidden; showTable.textContent = tbl.hidden ? "Show as table" : "Hide table"; } }, "Show as table");
   const tbl = h("div", { class: "card", hidden: true, style: "max-height:320px;overflow:auto;margin-top:12px" }, h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, "step"), keys.map((k) => h("th", { class: "num" }, k)))),
     h("tbody", {}, rows.slice(-500).map((r, n) => h("tr", {}, h("td", {}, r.step ?? n), keys.map((k) => h("td", { class: "num" }, r[k] == null ? "" : fmtNum(r[k]))))))));
   return [h("h3", { class: "row" }, "Metrics", h("span", { class: "dim", style: "text-transform:none;letter-spacing:0;font-weight:400" }, `${rows.length} points`)),
-    h("div", { class: "charts" }, keys.map((k) => lineChart(k, rows.map((r, n) => ({ x: r.step ?? n, y: r[k] })).filter((p) => typeof p.y === "number" && isFinite(p.y))))),
+    h("div", { class: "charts" }, series.filter(([, pts]) => pts.length > 1).map(([k, pts]) => lineChart(k, pts))),
+    once.length ? h("dl", { class: "facts", style: "margin-top:12px" }, once.map(([k, pts]) => h("div", {}, h("dt", {}, k), h("dd", {}, fmtNum(pts[0].y) + (pts[0].x != null ? ` (step ${pts[0].x})` : ""))))) : "",
     h("div", { style: "margin-top:8px" }, showTable), tbl];
 }
 function niceTicks(lo, hi, n = 3) {
@@ -289,7 +293,7 @@ function lineChart(name, pts) {
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", tabindex: "0", "aria-label": `${name} over ${pts.length} steps, last ${fmtNum(ys[ys.length - 1])}` });
   for (const v of yt) {
     svg.append(s("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "var(--grid)", "stroke-width": 1 }));
-    const t = s("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end", "font-size": 10.5, fill: "var(--ink-2)" }); t.textContent = fmtNum(v); svg.append(t);
+    const t = s("text", { x: L - 6, y: Y(v) + 4, "text-anchor": "end", "font-size": 10.5, fill: "var(--ink-2)" }); t.textContent = fmtTick(v); svg.append(t);
   }
   svg.append(s("line", { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: "var(--axis)", "stroke-width": 1 }));
   for (const [v, anchor] of [[x0, "start"], [x1, "end"]]) { const t = s("text", { x: X(v), y: H - 6, "text-anchor": anchor, "font-size": 10.5, fill: "var(--ink-2)" }); t.textContent = fmtNum(v); svg.append(t); }
