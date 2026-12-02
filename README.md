@@ -158,3 +158,7 @@ uv run pytest       # free, about a minute: whole runs through the real runner o
 - One GPU type per pod and one pod per run; no multi-node training.
 - RunPod only, for both training and serving.
 - One user per registry: there is no locking between people.
+
+## License
+
+[MIT](LICENSE)
