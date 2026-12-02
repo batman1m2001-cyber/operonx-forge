@@ -1,0 +1,7 @@
+{
+ "format": "chat",
+ "description": "Customer-support conversations for a small shop (Vietnamese), a demo for the qlora-sft example",
+ "language": "vi",
+ "source": "written by hand",
+ "license": "MIT"
+}

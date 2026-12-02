@@ -11,6 +11,7 @@ from pathlib import Path
 from .compute import NoCapacity
 from .core import Forge, RunInfo, RunPlan
 from .serving import ServePlan
+from . import spec
 from .spec import SpecError
 from .snapshot import SnapshotError
 
@@ -55,6 +56,8 @@ def print_plan(plan: RunPlan) -> None:
     if len(plan.candidates) > 6:
         print(f"    ... and {len(plan.candidates) - 6} more")
     print(f"  worst case: {money(plan.worst_case_usd)} (the priciest choice, running until the deadline)")
+    print(f"  check:    " + (f"passed `forge check` {ago(plan.checked['at'])}" if plan.checked else
+                             "NOT checked: this code has no passing `forge check`"))
 
 
 def print_info(i: RunInfo) -> None:
@@ -120,7 +123,50 @@ def cmd_run(forge: Forge, args) -> int:
     reconcile(forge)
     plan = forge.plan(args.project, args.job, params=parse_params(args.param), gpu=args.gpu,
                       max_price=args.max_price, max_hours=args.max_hours)
+    if not plan.checked and not args.local:
+        if not args.no_check:
+            print(f"error: this code has not passed `forge check {plan.job.name}`, or changed since it did. Run it "
+                  "first (free, local; docs/CONVENTION.md §9), or pass --no-check: the run's lineage will then say "
+                  "the code was not checked.", file=sys.stderr)
+            return 1
+        print("warning: running code that has not passed `forge check` (--no-check); its lineage records that")
     return launch(forge, plan, args)
+
+
+def cmd_check(_forge, args) -> int:
+    from .check import check
+    r = check(args.project, args.job, python=args.python, say=lambda m: print(m, flush=True))
+    print(f"\nforge check {r.project} / {r.job}: {'PASSED' if r.passed else 'FAILED'} ({r.seconds:.0f}s)")
+    for f in r.findings:
+        print(f"  {'ok  ' if f.ok else 'FAIL'}  {f.rule:<18} {f.detail}")
+    if r.log_tail and not r.passed:
+        print("\nlast lines of the failing run's log:")
+        print("\n".join("    " + line for line in r.log_tail.splitlines()))
+    if r.passed:
+        print(f"\nrecorded in .forge-check.json: `forge run {r.job}` accepts this code until it changes")
+    else:
+        print("\nthe rules are in docs/CONVENTION.md (the rule ids above point to them)")
+    return 0 if r.passed else 1
+
+
+def cmd_init(_forge, args) -> int:
+    from .templates import TEMPLATES, init
+    dest = Path(args.dir)
+    try:
+        files = init(dest, args.template, name=args.name)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    print(f"created {dest} from the {args.template!r} template ({TEMPLATES[args.template]}):")
+    for f in files:
+        print(f"  {f}")
+    print(f"""
+next:
+  cd {dest}
+  uv lock && uv sync          # the project's own environment (forge check uses it)
+  forge check                 # free, local: proves the project follows docs/CONVENTION.md
+  forge run --dry-run         # the GPUs and the worst-case cost""")
+    return 0
 
 
 def cmd_resume(forge: Forge, args) -> int:
@@ -281,8 +327,18 @@ def print_deployment(d) -> None:
 def cmd_serve_up(forge: Forge, args) -> int:
     reconcile(forge)
     s = forge.serving
-    sp = s.plan(args.name, args.model, pools=args.gpu, max_workers=args.max_workers, idle_s=args.idle,
-                max_model_len=args.max_model_len)
+    cfg = None
+    try:
+        root = spec.find_project(Path(args.project).resolve())
+    except SpecError:
+        root = None  # not in a project: the command line (and the last deployment's settings) decide
+    if root:
+        cfg = spec.load(root).serve.get(args.name)
+        if cfg:
+            print(f"config: [serve.{args.name}] in {root / 'forge.toml'} (command-line options override it)")
+    pick = lambda flag, key: flag if flag is not None else (getattr(cfg, key) if cfg else None)
+    sp = s.plan(args.name, pick(args.model, "model"), pools=pick(args.gpu, "gpu"), max_workers=pick(args.max_workers, "max_workers"),
+                idle_s=pick(args.idle, "idle_s"), max_model_len=pick(args.max_model_len, "max_model_len"))
     print_serve_plan(sp)
     if args.dry_run or not serve_confirm(args, sp):
         return 0
@@ -361,7 +417,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--param", "-p", action="append", metavar="K=V")
     sp.add_argument("--max-price", type=float, help="$/h per GPU")
     sp.add_argument("--project", "-C", default=".")
+    sp.add_argument("--no-check", action="store_true", help="run code that has not passed `forge check` (recorded in the lineage)")
     launch_opts(sp)
+    sp = add("check", cmd_check, "prove the project follows the standard: a tiny local run, crashed and resumed (free)")
+    sp.add_argument("job", nargs="?")
+    sp.add_argument("--project", "-C", default=".")
+    sp.add_argument("--python", help="the Python to run the job with (default: the project's .venv)")
+    sp.set_defaults(no_forge=True)
+    sp = add("init", cmd_init, "create a new training project that follows the standard")
+    sp.add_argument("dir")
+    sp.add_argument("--template", "-t", default="sft-lora", choices=["sft-lora", "dataset"])
+    sp.add_argument("--name", help="project name (default: the folder name)")
+    sp.set_defaults(no_forge=True)
     sp = add("resume", cmd_resume, "re-run a failed or lost run from its last checkpoint")
     sp.add_argument("run")
     sp.add_argument("--param", "-p", action="append", metavar="K=V", help="override a param of the first run")
@@ -408,7 +475,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sadd("up", cmd_serve_up, "serve a registry version: create or update its endpoint, then test it")
     sp.add_argument("name", help="the served model name apps ask for (llm:<name>)")
-    sp.add_argument("--model", "-m", help="registry ref (name@3, name@prod); default: the one served now")
+    sp.add_argument("--model", "-m", help="registry ref (name@3, name@prod); default: [serve.<name>] in forge.toml, "
+                    "else the one served now")
+    sp.add_argument("--project", "-C", default=".", help="where to look for forge.toml ([serve.<name>])")
     sp.add_argument("--gpu", action="append", metavar="POOL", help="serverless GPU pool, repeatable (default AMPERE_16, AMPERE_24)")
     sp.add_argument("--max-workers", type=int)
     sp.add_argument("--idle", type=int, metavar="S", help="seconds a worker stays after the last request (default 60)")
@@ -435,6 +504,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # pod logs contain progress-bar glyphs
     args = build_parser().parse_args(argv)
     try:
+        if getattr(args, "no_forge", False):  # local-only commands: no store, no credentials
+            return args.fn(None, args)
         forge = Forge.from_env(Path(getattr(args, "project", ".")), local=args.local)
         return args.fn(forge, args)
     except (SpecError, SnapshotError, RuntimeError) as e:

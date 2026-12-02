@@ -189,6 +189,7 @@ def test_serve_hf_model(forge, serving, api, tmp_path):
     d.mkdir()
     (d / "config.json").write_text("{}")
     (d / "model.safetensors").write_bytes(b"x" * 100)
+    (d / "tokenizer.json").write_text("{}")
     forge.push(d, "merged", "hf-model")
     api.create_volume(VOLUME_NAME)  # already there: reused
     plan = serving.plan("bot", "merged@1", pools=["ADA_24"], max_workers=2)
@@ -206,7 +207,8 @@ def test_serve_refuses_what_it_cannot_serve(forge, serving, api, tmp_path):
         serving.plan("x", "nobase@1")
     g = tmp_path / "g"
     g.mkdir()
-    (g / "d.jsonl").write_text("{}\n")
+    (g / "dataset.json").write_text('{"format": "text", "description": "q"}')
+    (g / "train.jsonl").write_text('{"text": "q"}\n')
     forge.push(g, "q", "dataset")
     with pytest.raises(SpecError, match="not a model"):
         serving.plan("x", "q@1")

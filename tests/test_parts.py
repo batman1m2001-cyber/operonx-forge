@@ -82,10 +82,11 @@ def test_chunked_tar_roundtrip(tmp_path):
 def test_registry_versions_aliases_and_dedupe(tmp_path):
     reg = Registry(DirStore(tmp_path / "store"))
     d = tmp_path / "ds"
-    write(d / "train.jsonl", '{"a": 1}\n')
+    write(d / "dataset.json", '{"format": "text", "description": "call notes"}')
+    write(d / "train.jsonl", '{"text": "one"}\n')
     assert reg.push(d, "calls") == (1, True)
     assert reg.push(d, "calls") == (1, False)          # same content: nothing uploaded
-    write(d / "train.jsonl", '{"a": 2}\n')
+    write(d / "train.jsonl", '{"text": "two"}\n')
     assert reg.push(d, "calls") == (2, True)
     reg.tag("calls", 1, "prod")
     assert reg.resolve("dataset://calls@prod")["version"] == 1
@@ -94,10 +95,11 @@ def test_registry_versions_aliases_and_dedupe(tmp_path):
         reg.resolve("model://calls@1")
     with pytest.raises(SpecError):
         reg.tag("calls", 1, "latest")
-    single = write(tmp_path / "one.jsonl", '{"x": 1}\n')
-    v, _ = reg.push(single, "one")
-    reg.pull(f"dataset://one@{v}", tmp_path / "pulled")
-    assert (tmp_path / "pulled" / "one.jsonl").exists() and reg.resolve("dataset://one")["single"] == "one.jsonl"
+    reg.pull("dataset://calls@prod", tmp_path / "pulled")
+    assert (tmp_path / "pulled" / "train.jsonl").read_text() == '{"text": "one"}\n'
+    single = write(tmp_path / "one.jsonl", '{"text": "x"}\n')
+    with pytest.raises(SpecError, match="must be a folder"):  # docs/CONVENTION.md §4: a dataset is a folder
+        reg.push(single, "one")
 
 
 def test_version_allocation_never_duplicates(tmp_path):
@@ -117,6 +119,8 @@ def test_validate_kinds(tmp_path):
     write(d / "config.json", "{}")
     assert "safetensors" in runner.validate("hf-model", d)
     (d / "model.safetensors").write_bytes(b"x")
+    assert "tokenizer" in runner.validate("hf-model", d)
+    write(d / "tokenizer.json", "{}")
     assert runner.validate("hf-model", d) is None
     assert runner.validate("peft-adapter", d) is not None
     assert runner.validate("dataset", tmp_path / "missing") == "is empty"

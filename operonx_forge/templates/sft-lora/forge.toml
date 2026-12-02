@@ -1,0 +1,40 @@
+# The only config of this project (docs/CONVENTION.md of operonx-forge). Unknown keys are errors.
+
+[project]
+name = "{{name}}"
+description = "LoRA chat fine-tune of Qwen3-0.6B (replace with what this project trains)"
+
+[job.train]
+run = "python train.py"
+min_vram_gb = 16
+max_price = 0.40                  # $/h per GPU
+max_hours = 2                     # hard deadline inside the pod: the most you accept paying for
+checkpoint_every_min = 10
+
+[job.train.params]                # every tunable value; train.py declares the same names
+seed = 0
+epochs = 3
+max_steps = -1                    # -1: train for `epochs`
+lr = 2e-4
+batch = 4
+grad_accum = 1
+max_len = 1024
+lora_r = 16
+save_steps = 50
+logging_steps = 10
+
+[job.train.inputs]
+base = { ref = "hf://Qwen/Qwen3-0.6B", include = ["*.json", "*.safetensors", "*.txt", "*.jinja"] }
+data = "dataset://{{name}}-chat@latest"   # push yours first: forge push <folder> --name {{name}}-chat
+
+[job.train.outputs]
+adapter = { kind = "peft-adapter", base = "base", register = "{{name}}" }
+
+[job.train.check]                 # `forge check`: the same job, tiny, on this machine
+params = { max_steps = 4, save_steps = 2, logging_steps = 1, batch = 2, max_len = 128 }
+inputs = { base = "hf://trl-internal-testing/tiny-Qwen3ForCausalLM", data = "file://data/sample" }
+
+# How it is deployed (`forge serve up {{name}}` from this folder):
+# [serve.{{name}}]
+# model = "{{name}}@prod"         # forge tag {{name}}@<version> prod
+# max_model_len = 4096

@@ -1,21 +1,44 @@
-# A minimal QLoRA fine-tune as a Forge job. Before the first run:
-#   forge push data --name sft-demo        (the dataset goes into the registry)
-#   forge run --dry-run                    (GPUs it would try, worst-case cost)
+# A QLoRA chat fine-tune, made with `forge init --template sft-lora` (docs/CONVENTION.md). Before the first run:
+#   forge push data/sample --name sft-demo        (for this demo the sample is the whole dataset)
+#   forge check                                   (free, local: a tiny run, crashed and resumed)
+#   forge run --dry-run                           (GPUs it would try, worst-case cost)
 
 [project]
 name = "qlora-sft"
+description = "QLoRA fine-tune of Qwen3-0.6B on a small customer-support chat dataset"
 
-[job.sft]
+[job.train]
 run = "python train.py"
-max_hours = 0.5
-max_price = 0.35
-min_vram_gb = 8           # Qwen3-0.6B in 4-bit needs ~2 GB; 8 GB leaves room for activations
+min_vram_gb = 8                   # Qwen3-0.6B in 4-bit needs ~2 GB; 8 GB leaves room for activations
+max_price = 0.35                  # $/h per GPU
+max_hours = 0.5                   # hard deadline inside the pod
 checkpoint_every_min = 2
-params = { epochs = 3, lr = 2e-4, batch = 4 }
 
-[job.sft.inputs]
-base = { ref = "hf://Qwen/Qwen3-0.6B", include = ["*.json", "*.safetensors", "*.txt"] }
+[job.train.params]                # train.py declares the same names
+seed = 0
+epochs = 3
+max_steps = -1                    # -1: train for `epochs`
+lr = 2e-4
+batch = 4
+grad_accum = 1
+max_len = 512
+lora_r = 16
+save_steps = 10
+logging_steps = 2
+
+[job.train.inputs]
+base = { ref = "hf://Qwen/Qwen3-0.6B", include = ["*.json", "*.safetensors", "*.txt", "*.jinja"] }
 data = "dataset://sft-demo@latest"
 
-[job.sft.outputs]
+[job.train.outputs]
 adapter = { kind = "peft-adapter", base = "base", register = "qwen3-0.6b-sft-demo" }
+
+[job.train.check]                 # `forge check`: the same job, tiny, on this machine
+params = { max_steps = 4, save_steps = 2, logging_steps = 1, batch = 2, max_len = 128 }
+inputs = { base = "hf://trl-internal-testing/tiny-Qwen3ForCausalLM", data = "file://data/sample" }
+
+# How it is deployed: `forge serve up sft-demo` from this folder, once a version is tagged prod
+# (forge tag qwen3-0.6b-sft-demo@3 prod). Apps then call the model `llm:sft-demo`.
+[serve.sft-demo]
+model = "qwen3-0.6b-sft-demo@prod"
+max_model_len = 4096

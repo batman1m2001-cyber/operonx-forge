@@ -5,8 +5,8 @@ in a versioned registry on [Cloudflare R2](https://www.cloudflare.com/developer-
 serve a trained model as an OpenAI-compatible endpoint that costs nothing while idle.
 
 ```
-forge.toml + your code ──► R2 ──► GPU pod runs it ──► registry (R2) ──► RunPod Serverless (vLLM)
-                                    └─ deletes itself               └─ OpenAI-compatible URL, scales to zero
+forge.toml + your code ──► forge check (local) ──► R2 ──► GPU pod runs it ──► registry (R2) ──► RunPod Serverless (vLLM)
+                                                            └─ deletes itself               └─ OpenAI-compatible URL, scales to zero
 ```
 
 Forge doesn't decide how you train: no `framework: transformers`, no `method: qlora`. It moves your
@@ -61,46 +61,75 @@ uv run forge setup        # checks R2, RunPod and Hugging Face; only reads
 Try everything for free first: `uv run forge --local …` uses a local folder instead of R2 and local
 processes instead of pods.
 
-## A training run
+## A training project
 
-Put a `forge.toml` next to your training code:
+Every training project follows one standard, [docs/CONVENTION.md](docs/CONVENTION.md), so that any
+project can be read, checked, run, resumed, traced and deployed the same way, whoever wrote it. It
+covers the layout, `forge.toml`, the rules for the code, the data format, what each output must
+contain, where everything is stored, names, dependencies and deployment. Start from a template that
+already follows it:
+
+```
+uv run forge init my-lora --template sft-lora     # LoRA chat fine-tune with Hugging Face Trainer
+uv run forge init my-data --template dataset      # a job that builds a chat dataset from raw data
+```
+
+`forge.toml` is the project's only config:
 
 ```toml
 [project]
-name = "my-model"
+name = "my-lora"
 
-[job.sft]
+[job.train]
 run = "python train.py"   # any command
 max_hours = 2             # hard limit, enforced inside the pod
 max_price = 0.40          # $/h per GPU: anything pricier is never rented
-min_vram_gb = 24
-params = { epochs = 3, lr = 2e-4 }
+min_vram_gb = 16
 
-[job.sft.inputs]
+[job.train.params]        # every tunable value; the code declares the same names
+seed = 0
+lr = 2e-4
+max_steps = -1
+
+[job.train.inputs]
 base = "hf://Qwen/Qwen3-0.6B"
 data = "dataset://my-data@latest"
 
-[job.sft.outputs]
+[job.train.outputs]
 adapter = { kind = "peft-adapter", base = "base", register = "my-lora" }
+
+[job.train.check]         # a tiny version of the job, for `forge check`
+params = { max_steps = 4, save_steps = 2 }
+inputs = { base = "hf://trl-internal-testing/tiny-Qwen3ForCausalLM", data = "file://data/sample" }
+
+[serve.my-bot]            # how a trained version is deployed
+model = "my-lora@prod"
 ```
 
-Your code finds each input at `FORGE_INPUT_<NAME>` and writes each output into `FORGE_OUTPUT_<NAME>`.
-It can also use `FORGE_PARAMS`, `FORGE_CHECKPOINT_DIR` (synced to R2, restored by `forge resume`)
-and `FORGE_METRICS_FILE`, or the helper `from forge_runtime import inp, out, params, checkpoint_dir,
-log_metric`. Dependencies come from your `uv.lock` or `requirements.txt`; torch comes from the image.
-Output kinds: `hf-model`, `peft-adapter`, `dataset`.
+The code talks to Forge through one small stdlib-only helper that Forge puts on the path:
+`from forge_runtime import inp, out, params, checkpoint_dir, checkpoint_saved, log_metric, write_card, hf_train`.
+Datasets are folders with a `dataset.json` card and `train.jsonl` (formats: `chat`, `text`,
+`preference`, `retrieval`, `custom`); outputs are `hf-model`, `peft-adapter` or `dataset`, and are
+validated before upload. Dependencies come from the project's `uv.lock`; torch comes from the image.
+
+**`forge check`** proves a project follows the standard, for free, on your machine. It runs the job
+with the check params, **crashes it right after its first checkpoint, resumes it**, and passes only if
+the resumed run continues rather than starting over, the outputs are valid and the metrics are
+logged. `forge run` refuses code that hasn't passed (`--no-check` overrides, and the lineage records it).
 
 ```
-uv run forge run sft --dry-run       # the GPUs it would try and the worst-case cost; creates nothing
-uv run forge run sft                 # asks, creates the pod, follows the log (Ctrl-C only stops watching)
+uv run forge check                   # free, local, ~1 min
+uv run forge run train --dry-run     # the GPUs it would try and the worst-case cost; creates nothing
+uv run forge run train               # asks, creates the pod, follows the log (Ctrl-C only stops watching)
 uv run forge runs | status <run> | logs <run> -f | cancel <run> | resume <run>
 uv run forge models | show my-lora@latest | tag my-lora@3 prod | pull my-lora@prod ./out
-uv run forge push ./data --name my-data       # put a dataset into the registry
+uv run forge push ./data/my-data --name my-data   # put a dataset folder into the registry
 uv run forge ps | sync                        # pods alive; delete strays, register finished runs
 ```
 
 Two working examples: [examples/hello-gpu](examples/hello-gpu) (under a tenth of a cent; checkpoints,
-metrics, resume) and [examples/qlora-sft](examples/qlora-sft) (a real QLoRA fine-tune).
+metrics, resume) and [examples/qlora-sft](examples/qlora-sft) (a real QLoRA fine-tune, made from the
+`sft-lora` template).
 
 ## Serving
 
@@ -108,7 +137,8 @@ A registered `peft-adapter` (on a public `hf://` base) or `hf-model` becomes an 
 endpoint on RunPod Serverless, using RunPod's stock vLLM worker:
 
 ```
-uv run forge serve up chat --model my-lora@prod --dry-run   # GPU pools and the smoke test's worst case
+uv run forge serve up my-bot --dry-run                     # from the project: what [serve.my-bot] says
+uv run forge serve up chat --model my-lora@prod --dry-run   # or all on the command line
 uv run forge serve up chat --model my-lora@prod             # asks, creates the endpoint, smoke-tests it
 uv run forge serve warm chat                                # wake it before apps call it
 uv run forge serve test chat "Hello"

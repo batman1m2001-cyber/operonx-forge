@@ -827,13 +827,14 @@ wheels = [
 ]
 
 [[package]]
-name = "qlora-sft-example"
+name = "qlora-sft"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "accelerate" },
     { name = "bitsandbytes" },
     { name = "peft" },
+    { name = "torch" },
     { name = "transformers" },
 ]
 
@@ -842,6 +843,7 @@ requires-dist = [
     { name = "accelerate", specifier = ">=1.0" },
     { name = "bitsandbytes", specifier = ">=0.45" },
     { name = "peft", specifier = ">=0.17" },
+    { name = "torch" },
     { name = "transformers", specifier = ">=5" },
 ]
 

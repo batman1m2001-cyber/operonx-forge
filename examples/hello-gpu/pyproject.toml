@@ -1,0 +1,8 @@
+[project]
+name = "hello-gpu"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []         # standard library only; it uses torch when the pod image has it
+
+[tool.uv]
+package = false

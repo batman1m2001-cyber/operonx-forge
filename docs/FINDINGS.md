@@ -126,6 +126,28 @@ Run `20261201-174817-hello-8826`: 1 step/s, a checkpoint every 150 steps, `check
   laptop) instead. Any tool reading runs must do the same (D8: use `Forge.status`, not the raw file).
   A cancelled run uploads no final checkpoint; `forge resume` restarts from the last periodic sync.
 
+## Measured: `forge check` on the examples (2026-12-02, local, CPU, free)
+
+`examples/qlora-sft` (the `sft-lora` template with tiny-Qwen3 standing in for Qwen3-0.6B): **69 s**.
+Run 1 was stopped inside `checkpoint_saved` at step 2 (exit 75), its checkpoint (11 files, 12 MB with
+the optimizer state) synced, and run 2 restored it and logged steps 3..4. `hello-gpu`: 7 s. The
+`dataset` template (no checkpoints, `resume = false`): 4 s.
+
+- **The check found two bugs in the training template before any GPU time.** Both came from
+  transformers 5 (5.24.1), and a pod would have hit them only after the setup it bills for:
+  - `TrainingArguments(warmup_ratio=...)` is gone. `warmup_steps` now takes a float below 1 as a ratio.
+  - `apply_chat_template(..., tokenize=True)` returns a `BatchEncoding`, which is dict-like but
+    not a `dict`. Code that checks `isinstance(x, dict)` takes the keys as token ids. Use
+    `hasattr(x, "keys")` or index `["input_ids"]`.
+- **Qwen3's chat template puts an empty `<think>\n\n</think>\n\n` before the last assistant reply**
+  when the prompt is rendered with `add_generation_prompt=True`. The prompt tokens are still a prefix
+  of the full conversation, so masking the prompt by prefix works. The model learns to emit the empty
+  think block, which is how Qwen3 answers in non-thinking mode.
+- **Job env reaches the job, not the runner.** `FORGE_LOCAL_PYTHON` was set in the job's env but read
+  by the runner from its own environment. The runner now reads the plan's env too.
+- **A single `.jsonl` can no longer be pushed as a dataset.** A dataset is a folder with
+  `dataset.json` (CONVENTION §4), so it always carries its format and description.
+
 ## Environment setup
 
 - **uv ignores system packages inside a `--system-site-packages` venv.** (2026-12-01, P1: >8 min,

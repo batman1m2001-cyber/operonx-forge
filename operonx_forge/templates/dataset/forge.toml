@@ -1,0 +1,27 @@
+# The only config of this project (docs/CONVENTION.md of operonx-forge). Unknown keys are errors.
+
+[project]
+name = "{{name}}"
+description = "Builds the {{name}} chat dataset from raw question/answer records"
+
+[job.prepare]
+run = "python prepare.py"
+min_vram_gb = 8                   # no GPU work: the smallest, cheapest pod that fits
+max_price = 0.30                  # $/h
+max_hours = 0.5                   # hard deadline inside the pod
+
+[job.prepare.params]              # prepare.py declares the same names
+eval_pct = 5
+test_pct = 5
+min_answer_chars = 1
+system = "You are a helpful assistant. Answer briefly and politely."
+
+[job.prepare.inputs]
+raw = "file://data/raw"           # your .jsonl files (or a dataset:// from the registry)
+
+[job.prepare.outputs]
+dataset = { kind = "dataset", register = "{{name}}" }
+
+[job.prepare.check]               # `forge check`: the same job on the sample, on this machine
+inputs = { raw = "file://data/sample" }
+resume = false                    # a short job without checkpoints: one run, no crash-and-resume test

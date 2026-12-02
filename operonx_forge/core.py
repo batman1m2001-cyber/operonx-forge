@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from . import snapshot, spec
+from .check import last_check
 from .compute import Compute, LocalCompute, NoCapacity, Pod, RunPodCompute
 from .registry import MAX_CHUNKS, Registry
 from .remote import runner
@@ -61,6 +62,7 @@ class RunPlan:
     resume_from: str | None = None
     code_hash: str | None = None       # preset when resuming
     inputs: dict | None = None         # preset (already resolved refs) when resuming
+    checked: dict | None = None        # the last passing `forge check` of this code ({code, at}), else None
 
 
 @dataclass
@@ -150,7 +152,9 @@ class Forge:
             j.max_price = max_price
         if max_hours is not None:
             j.max_hours = max_hours
-        return self._plan(j, project.name, str(project.root), {**j.params, **(params or {})}, gpu)
+        plan = self._plan(j, project.name, str(project.root), {**j.params, **(params or {})}, gpu)
+        plan.checked = last_check(project.root, j.name)
+        return plan
 
     def _plan(self, j: Job, project: str, root: str | None, params: dict, gpu: str | None, **extra) -> RunPlan:
         cands = self.candidates(j, gpu)
@@ -176,7 +180,7 @@ class Forge:
         job_doc = {
             "run_id": run_id, "project": plan.project, "job": j.to_dict(), "params": plan.params, "code": code_hash,
             "inputs": resolved, "candidates": [asdict(c) for c in plan.candidates], "created_at": time.time(),
-            "resume_from": plan.resume_from, "forge_version": self._bin_version(),
+            "resume_from": plan.resume_from, "forge_version": self._bin_version(), "checked": plan.checked,
         }
         self.store.put_bytes(base + "job.json", json.dumps(job_doc, indent=1).encode())
 
@@ -458,7 +462,8 @@ class Forge:
             lineage = {"run_id": run_id, "project": job["project"], "job": job["job"]["name"], "output": name,
                        "code": job["code"], "params": job["params"], "inputs": job["inputs"], "image": job["job"]["image"],
                        "gpu": launch.get("gpu"), "cloud": launch.get("cloud"), "price": launch.get("price"),
-                       "job_s": info.timings.get("job_s"), "cost_usd": info.cost_usd, "resume_from": job.get("resume_from")}
+                       "job_s": info.timings.get("job_s"), "cost_usd": info.cost_usd, "resume_from": job.get("resume_from"),
+                       "checked": job.get("checked")}
             v = self.registry.register(name=o["register"], kind=o["kind"], index=index, source=f"{run_id}-{name}",
                                        src_keys=[f"runs/{run_id}/out/{name}/part-{i:03d}" for i in range(index["chunks"])],
                                        lineage=lineage, base=base, metrics=info.metrics)
@@ -479,7 +484,7 @@ class Forge:
         if max_hours is not None:
             j.max_hours = max_hours
         return self._plan(j, old["project"], None, {**old["params"], **(params or {})}, gpu, resume_from=run_id, code_hash=old["code"],
-                          inputs=old["inputs"])
+                          inputs=old["inputs"], checked=old.get("checked"))
 
     # ------------------------------------------------------------------ the reconciler (cost-safety layer 4)
 

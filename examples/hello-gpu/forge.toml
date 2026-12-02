@@ -1,8 +1,9 @@
 # The smallest real Forge job: proves the GPU, the contract (inputs, outputs, params, metrics,
-# checkpoints) and the registry, for a fraction of a cent. `forge run` from this directory.
+# checkpoints) and the registry, for a fraction of a cent. `forge check`, then `forge run`, from this directory.
 
 [project]
 name = "hello-gpu"
+description = "A stand-in training job that exercises every part of the Forge contract"
 
 [job.hello]
 run = "python train.py"
@@ -10,10 +11,19 @@ max_hours = 0.25          # hard limit inside the pod
 max_price = 0.35          # $/h; never rent anything pricier
 min_vram_gb = 8
 checkpoint_every_min = 1  # upload the checkpoint at most once a minute (default 10)
-params = { steps = 30, fail_at = -1 }
+
+[job.hello.params]
+seed = 0
+steps = 30
+fail_at = -1              # crash at this step, to try `forge resume`
+step_s = 0.05             # seconds per step
+save_every = 1            # a checkpoint every N steps
 
 [job.hello.inputs]
 notes = "file://data/notes.txt"
 
 [job.hello.outputs]
 result = { kind = "dataset", register = "hello-result" }
+
+[job.hello.check]         # `forge check`: 6 quick steps, a checkpoint every 2
+params = { steps = 6, save_every = 2, step_s = 0 }

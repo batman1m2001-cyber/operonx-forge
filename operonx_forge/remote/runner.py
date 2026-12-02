@@ -401,20 +401,148 @@ class CheckpointSync:
         self._stop.set()
 
 
+# --- what an output must contain (docs/CONVENTION.md §4, §5). Used on the pod before upload and by `forge push`.
+
+# Training leftovers and pickles never belong in an output: they bloat it, and pickles run code when loaded.
+FORBIDDEN = re.compile(r"(^|/)checkpoint-\d+/|(^|/)(optimizer|scheduler)\.|(^|/)rng_state|(^|/)trainer_state\.json$"
+                       r"|\.(bin|pt|pth|ckpt|pkl|pickle)$", re.I)
+TOKENIZER_FILES = {"tokenizer.json", "tokenizer.model", "tokenizer_config.json"}
+DATASET_FORMATS = ("chat", "text", "preference", "retrieval", "custom")
+DATASET_SPLITS = ("train.jsonl", "eval.jsonl", "test.jsonl")
+VALIDATE_ROWS = 100_000  # rows checked per split; a bigger split is checked up to here
+ROLES = ("system", "user", "assistant", "tool")
+
+
 def validate(kind: str, d: Path) -> str | None:
-    """None if the directory is a valid output of this kind, else what is wrong."""
+    """None if `d` is a valid output of this kind, else what is wrong."""
+    d = Path(d)
+    if d.is_file():
+        return f"must be a folder, not the single file {d.name}"
     names = [rel for rel, _ in file_list(d)] if d.exists() else []
     if not names:
         return "is empty"
+    bad = [n for n in names if FORBIDDEN.search(n)]
+    if bad:
+        return ("contains training leftovers or pickle files, which never belong in an output: "
+                + ", ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else ""))
     top = {n for n in names if "/" not in n}
-    has = lambda *exts: any(n.endswith(exts) for n in names)
-    if kind == "hf-model" and not ("config.json" in top and any(n.endswith(".safetensors") for n in top)):
-        return "needs config.json and *.safetensors at its top level"
-    if kind == "peft-adapter" and not ("adapter_config.json" in top and top & {"adapter_model.safetensors", "adapter_model.bin"}):
-        return "needs adapter_config.json and adapter_model.safetensors at its top level"
-    if kind == "dataset" and not has(".jsonl", ".json", ".parquet", ".csv"):
-        return "needs .jsonl, .json, .parquet or .csv files"
+    if kind == "hf-model":
+        if "config.json" not in top or not any(n.endswith(".safetensors") for n in top):
+            return "needs config.json and *.safetensors at its top level"
+        if not top & TOKENIZER_FILES:
+            return "needs its tokenizer (tokenizer.json, tokenizer.model or tokenizer_config.json) at its top level"
+    elif kind == "peft-adapter":
+        if not {"adapter_config.json", "adapter_model.safetensors"} <= top:
+            return "needs adapter_config.json and adapter_model.safetensors at its top level"
+    elif kind == "dataset":
+        return validate_dataset(d, top)
     return None
+
+
+def validate_dataset(d: Path, top: set[str]) -> str | None:
+    if "dataset.json" not in top:
+        return "needs a dataset.json card ({\"format\": ..., \"description\": ...}) at its top level"
+    try:
+        card = json.loads((d / "dataset.json").read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        return f"dataset.json is not valid JSON: {e}"
+    if not isinstance(card, dict):
+        return "dataset.json must be a JSON object"
+    fmt = card.get("format")
+    if fmt not in DATASET_FORMATS:
+        return f"dataset.json: format must be one of {', '.join(DATASET_FORMATS)}, not {fmt!r}"
+    if not isinstance(card.get("description"), str) or not card["description"].strip():
+        return "dataset.json: description is required"
+    if fmt == "custom":
+        return None if card.get("schema") else "dataset.json: a custom dataset must describe its files in schema"
+    if "train.jsonl" not in top:
+        return "needs train.jsonl at its top level"
+    extra = sorted(n for n in top if n.endswith(".jsonl") and n not in DATASET_SPLITS)
+    if extra:
+        return f"unknown split files {extra}: the splits are {', '.join(DATASET_SPLITS)}"
+    check = ROW_CHECKS[fmt]
+    for split in DATASET_SPLITS:
+        if split not in top:
+            continue
+        rows = 0
+        try:
+            with open(d / split, encoding="utf-8") as f:
+                for i, line in enumerate(f, 1):
+                    if not line.strip():
+                        continue
+                    rows += 1
+                    if rows > VALIDATE_ROWS:
+                        break
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        return f"{split} line {i}: not valid JSON"
+                    err = check(row) if isinstance(row, dict) else "not a JSON object"
+                    if not err and "id" in row and not isinstance(row["id"], str):
+                        err = "id must be a string"
+                    if not err and "meta" in row and not isinstance(row["meta"], dict):
+                        err = "meta must be an object"
+                    if err:
+                        return f"{split} line {i}: {err} ({fmt} format)"
+        except UnicodeDecodeError:
+            return f"{split} is not UTF-8"
+        if rows == 0:
+            return f"{split} is empty"
+    return None
+
+
+def _messages(m, where: str) -> str | None:
+    if not isinstance(m, list) or not m:
+        return f"{where} must be a non-empty list of messages"
+    for j, x in enumerate(m):
+        if not isinstance(x, dict) or x.get("role") not in ROLES:
+            return f"{where}[{j}].role must be one of {', '.join(ROLES)}"
+        if not isinstance(x.get("content"), str):
+            return f"{where}[{j}].content must be a string"
+    return None
+
+
+def _row_chat(r: dict) -> str | None:
+    err = _messages(r.get("messages"), "messages")
+    if err:
+        return err
+    roles = [x["role"] for x in r["messages"]]
+    if "user" not in roles:
+        return "messages need at least one user turn"
+    if roles[-1] != "assistant":
+        return "the last message must be from the assistant"
+    return None
+
+
+def _row_text(r: dict) -> str | None:
+    return None if isinstance(r.get("text"), str) and r["text"].strip() else 'needs a non-empty "text" string'
+
+
+def _row_preference(r: dict) -> str | None:
+    for k in ("prompt", "chosen", "rejected"):
+        err = _messages(r.get(k), k)
+        if err:
+            return err
+    if r["prompt"][-1]["role"] != "user":
+        return "prompt must end with a user message"
+    for k in ("chosen", "rejected"):
+        if any(x["role"] != "assistant" for x in r[k]):
+            return f"{k} must contain only assistant messages"
+    return None
+
+
+def _row_retrieval(r: dict) -> str | None:
+    if not isinstance(r.get("query"), str) or not r["query"].strip():
+        return 'needs a non-empty "query" string'
+    pos, neg = r.get("pos"), r.get("neg", [])
+    if not isinstance(pos, list) or not pos or not all(isinstance(x, str) for x in pos):
+        return '"pos" must be a non-empty list of strings'
+    if not isinstance(neg, list) or not all(isinstance(x, str) for x in neg):
+        return '"neg" must be a list of strings'
+    return None
+
+
+ROW_CHECKS = {"chat": _row_chat, "text": _row_text, "preference": _row_preference, "retrieval": _row_retrieval}
 
 
 def env_name(name: str) -> str:
@@ -516,13 +644,19 @@ class Run:
         return paths
 
     def download_hf(self, spec: dict, dest: Path):
+        py = self.py
         if self.local:
-            raise RuntimeError("hf:// inputs need a real pod (they are not downloaded in local mode)")
-        if subprocess.run([self.py, "-c", "import huggingface_hub"], capture_output=True).returncode != 0:
-            self.sh(["uv", "pip", "install", "-q", "--python", self.py, "--break-system-packages", "huggingface_hub"])
+            # `forge check` runs locally with the project's own environment, which has huggingface_hub
+            # (transformers depends on it); never install anything into a local interpreter
+            py = (self.plan.get("env") or {}).get("FORGE_LOCAL_PYTHON") or os.environ.get("FORGE_LOCAL_PYTHON")
+            if not py or subprocess.run([py, "-c", "import huggingface_hub"], capture_output=True).returncode != 0:
+                raise RuntimeError("hf:// inputs in local mode need the project's environment with huggingface_hub "
+                                   "(`forge check` provides it); plain --local runs can't download them")
+        elif subprocess.run([py, "-c", "import huggingface_hub"], capture_output=True).returncode != 0:
+            self.sh(["uv", "pip", "install", "-q", "--python", py, "--break-system-packages", "huggingface_hub"])
         args = json.dumps({"repo_id": spec["repo"], "revision": spec.get("revision"), "local_dir": str(dest),
                            "allow_patterns": spec.get("include") or None, "repo_type": spec.get("repo_type", "model")})
-        self.sh([self.py, "-c", "import json,sys; from huggingface_hub import snapshot_download; "
+        self.sh([py, "-c", "import json,sys; from huggingface_hub import snapshot_download; "
                  "snapshot_download(**json.loads(sys.argv[1]))", args])
 
     # --- the job

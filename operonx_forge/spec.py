@@ -74,6 +74,7 @@ class Job:
     secrets: list[str] = field(default_factory=list)  # names of laptop env vars to pass to the pod
     inputs: dict[str, Ref] = field(default_factory=dict)
     outputs: dict[str, Output] = field(default_factory=dict)
+    check: dict = field(default_factory=dict)  # [job.<name>.check]: {params, inputs, timeout_min, resume} for `forge check`
 
     def to_dict(self) -> dict:
         d = {k: v for k, v in self.__dict__.items() if k not in ("inputs", "outputs")}
@@ -90,10 +91,23 @@ class Job:
 
 
 @dataclass
+class Serve:
+    """[serve.<name>] in forge.toml: how a registry version is deployed (docs/CONVENTION.md §10)."""
+    name: str
+    model: str                          # registry ref: name@version | name@alias | model://...
+    gpu: list[str] | None = None        # RunPod Serverless pools
+    max_workers: int | None = None
+    idle_s: int | None = None
+    max_model_len: int | None = None
+
+
+@dataclass
 class Project:
     name: str
     root: Path
     jobs: dict[str, Job]
+    description: str = ""
+    serve: dict[str, Serve] = field(default_factory=dict)
 
     def job(self, name: str | None) -> Job:
         if name is None:
@@ -121,11 +135,49 @@ def load(root: Path) -> Project:
         raise SpecError(f"no forge.toml in {root}") from None
     except tomllib.TOMLDecodeError as e:
         raise SpecError(f"forge.toml: {e}") from None
-    name = data.get("project", {}).get("name") or root.name
+    unknown = set(data) - {"project", "job", "serve"}
+    if unknown:
+        raise SpecError(f"forge.toml: unknown tables {sorted(unknown)} (known: project, job, serve)")
+    proj = data.get("project") or {}
+    bad = set(proj) - {"name", "description"}
+    if bad:
+        raise SpecError(f"[project]: unknown keys {sorted(bad)} (known: name, description)")
+    name = proj.get("name") or root.name
+    if not NAME_RE.match(name):
+        raise SpecError(f"[project]: bad name {name!r} (lowercase letters, digits, . _ -)")
     jobs = {jn: parse_job(jn, jd) for jn, jd in (data.get("job") or {}).items()}
     if not jobs:
         raise SpecError("forge.toml has no [job.<name>] table")
-    return Project(name=name, root=root, jobs=jobs)
+    serve = {sn: parse_serve(sn, sd) for sn, sd in (data.get("serve") or {}).items()}
+    return Project(name=name, root=root, jobs=jobs, description=proj.get("description") or "", serve=serve)
+
+
+def parse_serve(name: str, d: dict) -> Serve:
+    where = f"[serve.{name}]"
+    if not NAME_RE.match(name):
+        raise SpecError(f"{where}: deployment names use lowercase letters, digits, . _ -")
+    if not isinstance(d, dict):
+        raise SpecError(f"{where} must be a table")
+    known = set(Serve.__dataclass_fields__) - {"name"}
+    unknown = set(d) - known
+    if unknown:
+        raise SpecError(f"{where}: unknown keys {sorted(unknown)} (known: {', '.join(sorted(known))})")
+    if not isinstance(d.get("model"), str) or not d["model"]:
+        raise SpecError(f"{where}: `model` (a registry ref such as my-lora@prod) is required")
+    ref = Ref.parse(d["model"] if "://" in d["model"] else f"model://{d['model']}")
+    if ref.scheme != "model":
+        raise SpecError(f"{where}: model must be a model:// registry ref")
+    gpu = d.get("gpu")
+    if isinstance(gpu, str):
+        gpu = [gpu]
+    if gpu is not None and (not isinstance(gpu, list) or not all(isinstance(g, str) for g in gpu)):
+        raise SpecError(f"{where}: gpu must be a list of serverless pool names")
+    for k in ("max_workers", "idle_s", "max_model_len"):
+        v = d.get(k)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < (1 if k == "max_workers" else 0)):
+            raise SpecError(f"{where}: {k} must be a whole number" + (" >= 1" if k == "max_workers" else ""))
+    return Serve(name=name, model=d["model"], gpu=gpu, max_workers=d.get("max_workers"), idle_s=d.get("idle_s"),
+                 max_model_len=d.get("max_model_len"))
 
 
 def parse_job(name: str, d: dict) -> Job:
@@ -141,6 +193,9 @@ def parse_job(name: str, d: dict) -> Job:
         raise SpecError(f"{where}: `run` (the command) is required")
     raw_inputs = d.pop("inputs", {}) or {}
     raw_outputs = d.pop("outputs", {}) or {}
+    raw_check = d.pop("check", None)
+    if not isinstance(d.get("params", {}), dict):
+        raise SpecError(f"{where}: params must be a table")
     if isinstance(d.get("gpu"), str):
         d["gpu"] = [d["gpu"]]
     job = Job(name=name, **d)
@@ -164,6 +219,8 @@ def parse_job(name: str, d: dict) -> Job:
             raise SpecError(f"{where}.outputs.{k}: base {v['base']!r} is not an input of this job")
         job.outputs[k] = Output(name=k, **v)
 
+    job.check = parse_check(where, raw_check, job) if raw_check is not None else {}
+
     if job.cloud not in CLOUDS:
         raise SpecError(f"{where}: cloud must be one of {', '.join(CLOUDS)}")
     if not 0 < job.max_hours <= MAX_HOURS_LIMIT:
@@ -171,3 +228,30 @@ def parse_job(name: str, d: dict) -> Job:
     if job.max_price <= 0 or job.gpu_count < 1:
         raise SpecError(f"{where}: max_price must be > 0 and gpu_count >= 1")
     return job
+
+
+def parse_check(where: str, d: dict, job: Job) -> dict:
+    """[job.<name>.check]: params and inputs that turn the job into a tiny local run for `forge check`."""
+    where = f"{where}.check"
+    if not isinstance(d, dict):
+        raise SpecError(f"{where} must be a table")
+    unknown = set(d) - {"params", "inputs", "timeout_min", "resume"}
+    if unknown:
+        raise SpecError(f"{where}: unknown keys {sorted(unknown)} (known: params, inputs, timeout_min, resume)")
+    if not isinstance(d.get("resume", True), bool):
+        raise SpecError(f"{where}.resume must be true or false")
+    params = d.get("params", {})
+    if not isinstance(params, dict):
+        raise SpecError(f"{where}.params must be a table")
+    inputs = {}
+    for k, v in (d.get("inputs") or {}).items():
+        if k not in job.inputs:
+            raise SpecError(f"{where}.inputs.{k}: the job has no input {k!r}")
+        ref = Ref.parse(v.get("ref"), v.get("include")) if isinstance(v, dict) else Ref.parse(v)
+        if ref.scheme not in ("file", "hf"):
+            raise SpecError(f"{where}.inputs.{k}: use file:// or a small hf:// model; `forge check` runs without the registry")
+        inputs[k] = {"ref": str(ref), "include": ref.include}
+    timeout = d.get("timeout_min", 15)
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= 120:
+        raise SpecError(f"{where}.timeout_min must be between 0 and 120")
+    return {"params": params, "inputs": inputs, "timeout_min": timeout, "resume": d.get("resume", True)}

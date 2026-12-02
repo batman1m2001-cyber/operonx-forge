@@ -1,11 +1,12 @@
 # operonx-forge plan: your training code, on rented GPUs, into a registry, behind an endpoint
 
-Status: **rev 5** (2026-12-01), trimmed to what is used. **P1–P3 are built and ran for real**:
+Status: **rev 6** (2026-12-02): adds the project standard (D9, P7). Rev 5 (2026-12-01) trimmed it to what is used. **P1–P3 are built and ran for real**:
 training on RunPod pods (a QLoRA SFT of Qwen3-0.6B for $0.003, registered with full lineage) and
 serving on RunPod Serverless (an operonx app answered through it, woke from zero in 149 s, scaled
 back to zero). **P4 passed 2026-12-02**: checkpoint sync, a deadline, self-delete with the laptop
 idle, `forge resume` and `forge cancel` all seen on real pods ($0.015). **P6 built 2026-12-02**:
-`forge ui`, a local page over the same library. Lessons: docs/FINDINGS.md.
+`forge ui`, a local page over the same library. **P7 built 2026-12-02**: one standard for every
+training project (docs/CONVENTION.md), `forge init` templates and `forge check`. Lessons: docs/FINDINGS.md.
 
 ## 0. The rule
 
@@ -49,6 +50,14 @@ forge.toml + your code ──► R2 ──► GPU pod runs it ──► registry
 - **D8: The backend is a library; the CLI and a future UI are thin layers on it.** Every action is a
   function in `operonx_forge` that returns plain data; the CLI only parses and prints. The UI comes
   **after the backend is complete** (owner's call, 2026-12-01) and calls the same functions.
+- **D9: One standard for every training project, enforced, not suggested** (owner's call,
+  2026-12-02: "each person has their own convention, which is hard to control"). docs/CONVENTION.md
+  fixes the layout, `forge.toml`, the code rules, the data format, what each output contains, where
+  everything is stored, names, dependencies and deployment. Each rule is either checked by a machine
+  or marked *(convention)*. `forge check` runs the job locally, crashes it after its first checkpoint
+  and resumes it; `forge run` refuses code whose hash has not passed (`--no-check` overrides, and the
+  lineage records it). D4 still holds for what runs: any command; the standard is about how a project
+  is shaped so others can read, check, run and deploy it.
 
 ## 3. The contract
 
@@ -96,9 +105,10 @@ Dependencies come from the project's own `pyproject.toml` + `uv.lock` (or `requi
 | `FORGE_METRICS_FILE` | append JSON lines (`{"step": 10, "loss": 1.2}`) to have them recorded with the run |
 | `FORGE_INPUTS`, `FORGE_OUTPUTS` | the same paths as JSON maps |
 
-`forge_runtime.py` is an optional stdlib-only helper: `inp(name)`, `out(name)`, `params(**defaults)`,
-`checkpoint_dir()`, `log_metric(**values)`. Forge puts it on `PYTHONPATH`, so it's never a
-dependency.
+`forge_runtime.py` is the stdlib-only helper the standard uses (D9): `inp`, `out`, `params` (raises on
+undeclared params), `seed_everything`, `checkpoint_dir`, `checkpoint_saved`, `log_metric` (integer
+step, numbers only), `write_card`, `hf_train` (Trainer: metrics, checkpoints, resume). Forge puts it on
+`PYTHONPATH`, so it's never a dependency.
 
 **Torch comes from the image.** `torch`, `torchvision`, `torchaudio`, `triton` and `nvidia-*` are
 dropped from the project's requirements. Need another torch? Pick an image that has it.
@@ -107,11 +117,15 @@ dropped from the project's requirements. Need another torch? Pick an image that 
 
 | Kind | Must contain | Served by |
 |---|---|---|
-| `hf-model` | `config.json` + `*.safetensors` | vLLM |
-| `peft-adapter` | `adapter_config.json` + weights; `base` = an input name | vLLM, as LoRA on its public base |
-| `dataset` | `.jsonl` / `.json` / `.parquet` / `.csv` files | an input to other jobs |
+| `hf-model` | `config.json` + `*.safetensors` + its tokenizer | vLLM |
+| `peft-adapter` | `adapter_config.json` + `adapter_model.safetensors`; `base` = an input name | vLLM, as LoRA on its public base |
+| `dataset` | `dataset.json` (format, description) + `train.jsonl` (+ `eval`, `test`), rows valid for the format | an input to other jobs |
 
-A job may also write `forge.json` into an output to add metadata (eval numbers, notes).
+No output may contain pickles (`*.bin`, `*.pt`, ...) or training leftovers (`checkpoint-*/`,
+optimizer, scheduler, `trainer_state.json`). The runner checks before upload and `forge push`
+checks the same rules. A job writes `forge.json` into an output (`write_card`) to describe it.
+The full rules, and the dataset formats (`chat`, `text`, `preference`, `retrieval`, `custom`), are
+in docs/CONVENTION.md §4–5.
 
 ## 4. Storage layout
 
@@ -242,8 +256,10 @@ callbot` deletes the endpoint; the versions stay on the volume and in the regist
   the presigned URLs are fresh. Public base models are downloaded by name from HF; an endpoint only
   ever gets a read-only `HF_TOKEN_READ`, for gated bases.
 - **V2: Adapters are served as LoRA on the public base.** No merge, small uploads.
-- **V3: CLI arguments, state in R2.** Settings are kept in `serve/<name>.json`, so the next `up`
-  reuses them. No `[serve]` table in forge.toml.
+- **V3: `[serve.<name>]` in forge.toml, CLI flags override, state in R2.** Rev 5 said "no `[serve]`
+  table"; D9 changed that (2026-12-02): how a project's model is deployed is part of the project and
+  is reviewed with it. `forge serve up <name>` from the project folder reads the table; flags override
+  it for that call; the deployed settings are kept in `serve/<name>.json`, so the next `up` reuses them.
 - **V4: Cost safety for endpoints.** `min workers` is always 0. `max workers` defaults to 1.
   `initTimeout` is 900 s, so a worker that can't start is replaced, not billed forever. A failed
   smoke test sets the endpoint to max 0 workers (a broken vLLM worker otherwise keeps running).
@@ -268,6 +284,8 @@ operonx-forge/
 │   ├── core.py         Forge: plan, submit, status, follow, cancel, resume, finalize, sync (the reconciler)
 │   ├── spec.py         forge.toml, refs
 │   ├── snapshot.py     which project files ship (git rules + .forgeignore; never .env), content hash
+│   ├── check.py        `forge check`: the standard's static rules + a crash-and-resume run, locally
+│   ├── templates/      `forge init`: sft-lora, dataset (both pass `forge check`)
 │   ├── registry.py     manifests, versions, aliases, push, pull
 │   ├── store.py        S3Store (R2) and DirStore (local directory)
 │   ├── compute.py      RunPodCompute (REST v2) and LocalCompute (local processes)
@@ -290,15 +308,17 @@ failure, deadline, cancel, container restart, resume and the reconciler are all 
 
 ```
 forge setup                          check credentials (R2, RunPod, HF); reads only
+forge init <dir> --template sft-lora|dataset     a new project that follows docs/CONVENTION.md
+forge check [job] [-C dir]           free, local: the standard's rules + a crashed-and-resumed tiny run
 forge gpus [--min-vram N]            prices + stock
-forge run [job] [-p k=v] [--gpu X] [--max-price P] [--max-hours H] [--dry-run] [-y] [-d]
+forge run [job] [-p k=v] [--gpu X] [--max-price P] [--max-hours H] [--dry-run] [-y] [-d] [--no-check]
 forge resume <run> [-p k=v]          a new run from the last checkpoint
 forge runs   forge status <run>   forge logs <run> [-f]   forge cancel <run>   forge ps
 forge sync                           kill stray pods and endpoints' pinned workers, register finished runs
 forge push <path> --name x [--kind dataset] [--base hf://org/model]   forge pull <ref> <dir>
 forge models   forge show <ref>   forge tag <ref> prod
 forge --local <any of the above>     free test mode: local directory + local processes
-forge serve up <name> --model <ref> [--gpu POOL]... [--max-workers N] [--idle S] [--max-model-len N] [--dry-run] [-y]
+forge serve up <name> [--model <ref>] [-C dir] [--gpu POOL]... [--max-workers N] [--idle S] [--max-model-len N] [--dry-run] [-y]
 forge serve ls | status <name> | warm <name> | test <name> "prompt" | down <name>
 forge ui [--port 8765]               the web page: runs, logs, metrics, registry, endpoints, spend
 ```
@@ -315,6 +335,7 @@ forge ui [--port 8765]               the web page: runs, logs, metrics, registry
 | **P3 serve** | **done** | an operonx `chat` app answered via `llm:sft-demo`; woke from zero with `RUNPOD_SERVE_KEY` (149 s); 0 workers after the idle timeout |
 | **P4 safety on real pods** | **done 2026-12-02** ($0.015, 3 pods) | on real pods: checkpoint sync + `forge resume`, a deadline firing, `forge cancel`, the laptop going offline mid-run. **Zero pods alive afterwards.** Billed: each run approved first |
 | **P6 UI** | **built 2026-12-02**: `forge ui` (its own local page; Operon Studio lives in another repo). Runs with live log, metrics charts, params; registry with lineage; endpoints with live workers; pods alive, $/h and balance in the header. It can cancel a run, sync, warm and take down an endpoint; starting paid work (`run`, `resume`, `serve up`) stays in the CLI, which shows the worst case first | 37 tests pass (3 for the UI, plus every example's forge.toml parses: API on a real local run, cancel needs the header, other Hosts refused); checked against the real R2 data in light and dark |
+| **P7 project standard** | **built 2026-12-02**: docs/CONVENTION.md; `forge_runtime` with strict params, metric checks, `checkpoint_saved`, `write_card`, `hf_train`; strict output and dataset validation; `[job.x.check]` and `[serve.x]` tables; `forge init` (sft-lora, dataset); `forge check`; `forge run` refuses unchecked code | free, local: `forge check` passes on both examples and both templates (the sft one trains a tiny Qwen3 on CPU, is stopped after its step-2 checkpoint and resumes at step 3); it fails a job that restarts or never reports a checkpoint; 73 tests pass |
 
 ## 12. Setup checklist
 
@@ -334,7 +355,8 @@ them into chat.**
 
 - **Q1** Only you, or a team sharing one registry? (Assumed: you. A team needs locking and per-user
   keys.)
-- **Q3** One `forge.toml` per training repo (assumed), or one central workspace with many jobs?
+- **Q3** One `forge.toml` per training repo (assumed, and now the standard's layout), or one central
+  workspace with many jobs?
 
 ## 14. Not doing
 

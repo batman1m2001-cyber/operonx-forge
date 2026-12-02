@@ -31,6 +31,7 @@ d = out("model")
 if p["kind"] == "hf-model":
     json.dump({"start": start, "notes": open(inp("notes")).read()}, open(os.path.join(d, "config.json"), "w"))
     open(os.path.join(d, "model.safetensors"), "wb").write(os.urandom(200_000))
+    json.dump({"model_max_length": 128}, open(os.path.join(d, "tokenizer_config.json"), "w"))
 print("done", flush=True)
 '''
 

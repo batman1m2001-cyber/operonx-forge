@@ -1,0 +1,12 @@
+[project]
+name = "{{name}}"
+version = "0.1.0"
+requires-python = ">=3.11"
+# torch is listed for the local environment (and `forge check`); on a pod it comes from the image.
+dependencies = ["torch", "transformers>=5", "peft>=0.17", "accelerate>=1.0", "bitsandbytes>=0.45"]
+
+[tool.uv]
+package = false
+# the torch version the default image ships (runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404),
+# so every other version in uv.lock works with it
+constraint-dependencies = ["torch==2.8.0"]

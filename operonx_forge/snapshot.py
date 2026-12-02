@@ -10,6 +10,7 @@ import pathspec
 
 ALWAYS_EXCLUDE = [  # even if git tracks them
     ".git/", ".env", ".env.*", "!.env.example", "*.pem", "*.key", ".forge-local/",
+    ".forge-check.json",  # the local record of the last passing `forge check`; part of no snapshot
 ]
 DEFAULT_EXCLUDE = [".venv/", "venv/", "__pycache__/", "*.pyc", "node_modules/", ".ipynb_checkpoints/",
                    ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "wandb/", "outputs/", "checkpoints/"]
@@ -74,6 +75,18 @@ def stage(root: Path, dest: Path) -> dict:
     if total > MAX_TOTAL_MB << 20:
         raise SnapshotError(f"the code snapshot is {total >> 20} MB (limit {MAX_TOTAL_MB}); move data to inputs or .forgeignore")
     return {"hash": h.hexdigest()[:32], "files": len(files), "bytes": total, "list": files}
+
+
+def code_hash(root: Path) -> str:
+    """The hash `stage` gives, without copying anything (to compare with the last passing `forge check`)."""
+    root = Path(root).resolve()
+    h = hashlib.sha256()
+    for rel in project_files(root):
+        data = (root / rel).read_bytes()
+        if (root / rel).suffix == ".sh":
+            data = data.replace(b"\r\n", b"\n")  # as stage() does
+        h.update(rel.encode() + b"\0" + hashlib.sha256(data).hexdigest().encode() + b"\n")
+    return h.hexdigest()[:32]
 
 
 def content_hash(path: Path) -> str:
