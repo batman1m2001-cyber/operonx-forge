@@ -145,6 +145,13 @@ the optimizer state) synced, and run 2 restored it and logged steps 3..4. `hello
   think block, which is how Qwen3 answers in non-thinking mode.
 - **Job env reaches the job, not the runner.** `FORGE_LOCAL_PYTHON` was set in the job's env but read
   by the runner from its own environment. The runner now reads the plan's env too.
+- **First GPU run under the standard** (2026-12-03, run `20261203-173923-train-7a77`, `examples/qlora-sft`,
+  keys from Infisical via `infisical run`, no `.env`): the 8 cheapest Community GPUs (RTX 3070 to
+  RTX 4000 Ada) had no capacity, so it landed on an RTX 3090 at $0.22/h. Total cost $0.003, 89 s from
+  `forge run` to registered. `hf_train` reported checkpoints at steps 10, 20 and 27. `eval_loss` went
+  0.69 → 0.21 → 0.165. The adapter passed the strict output check (7 files with tokenizer and chat
+  template, no leftovers) and was registered as `qwen3-0.6b-sft-demo@2`, with
+  `checked: {code: c9677edb…}` and `dataset://sft-demo@2` in its lineage. The pod deleted itself.
 - **A single `.jsonl` can no longer be pushed as a dataset.** A dataset is a folder with
   `dataset.json` (CONVENTION §4), so it always carries its format and description.
 
