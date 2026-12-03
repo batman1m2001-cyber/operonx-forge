@@ -325,8 +325,23 @@ class Forge:
 
     # ------------------------------------------------------------------ reading runs
 
-    def _files(self, run_id: str, names=("job", "launch", "status", "cancelled", "registered")) -> dict:
-        return {n: _j(self.store.get_bytes(f"runs/{run_id}/{n}.json")) for n in names}
+    RUN_FILES = ("job", "launch", "status", "cancelled", "registered")
+
+    def _files(self, run_id: str, names=RUN_FILES) -> dict:
+        return self._files_many([run_id], names)[run_id]
+
+    def _files_many(self, run_ids: list[str], names=RUN_FILES) -> dict[str, dict]:
+        """Every (run, file) read at once: each read is a store round trip (~350 ms to R2), so never in series."""
+        keys = [(rid, n) for rid in run_ids for n in names]
+        if len(keys) == 1:
+            vals = [_j(self.store.get_bytes(f"runs/{keys[0][0]}/{keys[0][1]}.json"))]
+        else:
+            with ThreadPoolExecutor(min(32, len(keys) or 1)) as ex:
+                vals = list(ex.map(lambda k: _j(self.store.get_bytes(f"runs/{k[0]}/{k[1]}.json")), keys))
+        out: dict[str, dict] = {rid: {} for rid in run_ids}
+        for (rid, n), v in zip(keys, vals):
+            out[rid][n] = v
+        return out
 
     def _info(self, run_id: str, f: dict, pod: Pod | None, check_pod: bool) -> RunInfo:
         job, launch, st = f.get("job") or {}, f.get("launch") or {}, f.get("status") or {}
@@ -365,12 +380,13 @@ class Forge:
         return sorted((d for d in self.store.list_dirs("runs/") if RUN_ID_RE.match(d)), reverse=True)
 
     def list_runs(self, limit: int = 20) -> list[RunInfo]:
-        ids = self.run_ids()[:limit]
-        pods = {p.id: p for p in self.compute.list_pods()}
-        with ThreadPoolExecutor(16) as ex:
-            files = list(ex.map(self._files, ids))
+        with ThreadPoolExecutor(2) as ex:  # the run listing and the pod listing do not depend on each other
+            ids_f, pods_f = ex.submit(self.run_ids), ex.submit(self.compute.list_pods)
+            ids, pods = ids_f.result()[:limit], {p.id: p for p in pods_f.result()}
+        files = self._files_many(ids)
         out = []
-        for rid, f in zip(ids, files):
+        for rid in ids:
+            f = files[rid]
             if f.get("job"):
                 pid = (f.get("launch") or {}).get("pod_id")
                 out.append(self._info(rid, f, pods.get(pid) or Pod(pid or "", "", "GONE"), check_pod=False))

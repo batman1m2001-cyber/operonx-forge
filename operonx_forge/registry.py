@@ -10,6 +10,7 @@ import json
 import re
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .remote import runner
@@ -82,15 +83,22 @@ class Registry:
 
     def latest(self) -> list[dict]:
         """One summary per name: latest version, kind, size, aliases."""
-        out = []
-        for name in self.names():
+        def one(name):
             vs = self.versions(name)
             if not vs:
-                continue
+                return None
             m = self.manifest(name, vs[-1])
-            out.append({"name": name, "latest": vs[-1], "versions": len(vs), "kind": m["kind"], "bytes": m["bytes"],
-                        "created_at": m["created_at"], "aliases": self.aliases(name)})
-        return out
+            return {"name": name, "latest": vs[-1], "versions": len(vs), "kind": m["kind"], "bytes": m["bytes"],
+                    "created_at": m["created_at"]}
+
+        names = self.names()
+        if not names:
+            return []
+        # every name at once, aliases beside versions: each store call is a round trip (~350 ms to R2)
+        with ThreadPoolExecutor(min(32, 2 * len(names))) as ex:
+            aliases = {n: ex.submit(self.aliases, n) for n in names}
+            rows = list(ex.map(one, names))
+        return [r | {"aliases": aliases[r["name"]].result()} for r in rows if r]
 
     # --- writing
 
