@@ -32,7 +32,7 @@ class S3Store:
         from botocore.config import Config
         self.bucket, self.name = bucket, name
         self.s3 = boto3.client("s3", endpoint_url=endpoint, aws_access_key_id=key_id, aws_secret_access_key=secret,
-                               region_name="auto", config=Config(retries={"max_attempts": 8, "mode": "standard"},
+                               region_name="auto", config=Config(retries={"max_attempts": 8, "mode": "standard"}, max_pool_connections=32,
                                                                  signature_version="s3v4"))
 
     @classmethod

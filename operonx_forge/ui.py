@@ -41,10 +41,14 @@ class Api:
         self.last_sync: dict = {}
 
     def _maybe_sync(self) -> None:
+        """Start the safety pass in the background (it takes seconds); the page shows the last finished one."""
         with self._sync_lock:
             if time.time() - self._sync_at < SYNC_EVERY_S:
                 return
             self._sync_at = time.time()
+        threading.Thread(target=self._sync_now, daemon=True).start()
+
+    def _sync_now(self) -> None:
         try:
             self.last_sync = self.forge.sync() | {"at": time.time()}
         except Exception as e:  # never let the safety pass break the page; show it instead
@@ -54,15 +58,17 @@ class Api:
 
     def summary(self) -> dict:
         self._maybe_sync()
-        pods = self.forge.pods()
-        out = {"pods": pods, "burn_per_h": round(sum(p["pod"].get("cost_per_hr") or 0 for p in pods), 3),
-               "sync": self.last_sync, "local": not self.forge.can_serve, "balance": None}
-        if hasattr(self.forge.compute, "balance"):
+
+        def balance():
             try:
-                out["balance"] = self.forge.compute.balance().get("balanceAmount")
+                return self.forge.compute.balance().get("balanceAmount")
             except Exception:
-                pass
-        return out
+                return None
+        with ThreadPoolExecutor(2) as ex:  # two RunPod calls that do not depend on each other
+            bal = ex.submit(balance) if hasattr(self.forge.compute, "balance") else None
+            pods = self.forge.pods()
+        return {"pods": pods, "burn_per_h": round(sum(p["pod"].get("cost_per_hr") or 0 for p in pods), 3),
+                "sync": self.last_sync, "local": not self.forge.can_serve, "balance": bal.result() if bal else None}
 
     def runs(self, n: int = 50) -> list[dict]:
         self._maybe_sync()
