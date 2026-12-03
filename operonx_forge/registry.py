@@ -25,6 +25,8 @@ MAX_CHUNKS = 64  # 64 GiB per artifact at 1 GiB chunks
 class Registry:
     def __init__(self, store):
         self.store = store
+        # a manifest is written once (if_absent) and never changed or deleted, so its bytes are cached for good
+        self._manifests: dict[tuple[str, int], bytes] = {}
 
     # --- reading
 
@@ -40,10 +42,13 @@ class Registry:
         return sorted(out)
 
     def manifest(self, name: str, version: int) -> dict:
-        data = self.store.get_bytes(f"registry/_index/{name}/{version:06d}.json")
+        data = self._manifests.get((name, version))
         if data is None:
-            raise SpecError(f"{name}@{version} does not exist")
-        return json.loads(data)
+            data = self.store.get_bytes(f"registry/_index/{name}/{version:06d}.json")
+            if data is None:
+                raise SpecError(f"{name}@{version} does not exist")
+            self._manifests[(name, version)] = data
+        return json.loads(data)  # a fresh dict each time: callers trim it
 
     def aliases(self, name: str) -> dict[str, int]:
         out = {}
