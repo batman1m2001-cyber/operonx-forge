@@ -31,6 +31,84 @@ SYNC_EVERY_S = 60  # the reconciler runs at most this often from the page (it is
 LOG_CHUNK = 256 * 1024
 
 
+class Cache:
+    """Stale-while-revalidate for the page's list reads, which take ~1 s against a far R2.
+
+    A read younger than `fresh_s` is served as is. An older one (up to its `stale_s`) is served at once and
+    refreshed in the background, so the page never waits on R2 for a list it has seen. While the page is in
+    use (a read in the last `idle_s`), a warmer keeps every list it has asked for fresh, so switching tabs is
+    instant too; after that nothing is read, so an idle dashboard costs no R2 operations. Older than
+    `stale_s`, the read is made in the request. Any action (cancel, sync, down, warm) clears it all.
+    """
+
+    def __init__(self, fresh_s: float = 5, stale_s: float = 600, idle_s: float = 600, warm_every_s: float = 8):
+        self.fresh_s, self.stale_s, self.idle_s, self.warm_every_s = fresh_s, stale_s, idle_s, warm_every_s
+        self._d: dict[str, dict] = {}  # key -> {value, at, fn, stale_s, asked}
+        self._lock = threading.Lock()
+        self._busy: set[str] = set()
+        self._gen = 0
+        self._warmer: threading.Thread | None = None
+
+    def get(self, key: str, fn, stale_s: float | None = None):
+        now = time.time()
+        with self._lock:
+            e = self._d.get(key)
+            if e:
+                e["asked"] = now
+            self._start_warmer()
+        if e and now - e["at"] < e["stale_s"]:
+            value = e["value"]  # taken before the refresh can replace it
+            if now - e["at"] >= self.fresh_s:
+                threading.Thread(target=self._refresh, args=(key,), daemon=True).start()
+            return value
+        with self._lock:
+            gen = self._gen
+        value = fn()
+        with self._lock:
+            if gen == self._gen:
+                self._d[key] = {"value": value, "at": time.time(), "fn": fn, "asked": now,
+                                "stale_s": self.stale_s if stale_s is None else stale_s}
+        return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._d.clear()
+            self._gen += 1
+
+    def _refresh(self, key: str) -> None:
+        with self._lock:
+            e = self._d.get(key)
+            if not e or key in self._busy:
+                return
+            self._busy.add(key)
+            gen, fn = self._gen, e["fn"]
+        try:
+            value = fn()
+            with self._lock:
+                if gen == self._gen and key in self._d:  # an action in between made this read out of date
+                    self._d[key].update(value=value, at=time.time())
+        except Exception:
+            traceback.print_exc()  # keep serving the last good read; the next refresh tries again
+        finally:
+            with self._lock:
+                self._busy.discard(key)
+
+    def _start_warmer(self) -> None:  # under the lock
+        if self._warmer is None:
+            self._warmer = threading.Thread(target=self._warm, daemon=True)
+            self._warmer.start()
+
+    def _warm(self) -> None:
+        while True:
+            time.sleep(self.warm_every_s)
+            now = time.time()
+            with self._lock:
+                due = [k for k, e in self._d.items() if now - e["asked"] < self.idle_s and now - e["at"] >= self.fresh_s]
+            if due:
+                with ThreadPoolExecutor(len(due)) as ex:
+                    list(ex.map(self._refresh, due))
+
+
 class Api:
     """The page's JSON API: thin wrappers over Forge, returning plain data."""
 
@@ -39,6 +117,7 @@ class Api:
         self._sync_at = 0.0
         self._sync_lock = threading.Lock()
         self.last_sync: dict = {}
+        self.cache = Cache()
 
     def _maybe_sync(self) -> None:
         """Start the safety pass in the background (it takes seconds); the page shows the last finished one."""
@@ -117,29 +196,43 @@ class Api:
     # --- POST (only things that stop spending, plus warm)
 
     def cancel(self, run_id: str) -> dict:
-        return self.forge.cancel(run_id).to_dict()
+        try:
+            return self.forge.cancel(run_id).to_dict()
+        finally:
+            self.cache.clear()
 
     def sync(self) -> dict:
         with self._sync_lock:
             self._sync_at = time.time()
-        self.last_sync = self.forge.sync() | {"at": time.time()}
+        try:
+            self.last_sync = self.forge.sync() | {"at": time.time()}
+        finally:
+            self.cache.clear()
         return self.last_sync
 
     def down(self, name: str) -> dict:
-        return self.forge.serving.down(name).to_dict()
+        try:
+            return self.forge.serving.down(name).to_dict()
+        finally:
+            self.cache.clear()
 
     def warm(self, name: str) -> dict:
-        return {"seconds": self.forge.serving.warm(name)}
+        try:
+            return {"seconds": self.forge.serving.warm(name)}
+        finally:
+            self.cache.clear()
 
 
 ROUTES_GET = [
-    (re.compile(r"^/api/summary$"), lambda a, m, q: a.summary()),
-    (re.compile(r"^/api/runs$"), lambda a, m, q: a.runs(int(q.get("n", ["50"])[0]))),
+    # money on screen (pods, burn, balance) is never more than a minute old; the lists may be up to 10
+    (re.compile(r"^/api/summary$"), lambda a, m, q: a.cache.get("summary", a.summary, stale_s=60)),
+    (re.compile(r"^/api/runs$"), lambda a, m, q: (lambda n: a.cache.get(f"runs:{n}", lambda: a.runs(n)))(
+        int(q.get("n", ["50"])[0]))),
     (re.compile(r"^/api/runs/([\w.-]+)$"), lambda a, m, q: a.run(m[1])),
     (re.compile(r"^/api/runs/([\w.-]+)/log$"), lambda a, m, q: a.log(m[1], int(q.get("offset", ["0"])[0]))),
-    (re.compile(r"^/api/models$"), lambda a, m, q: a.models()),
-    (re.compile(r"^/api/models/([\w.-]+)$"), lambda a, m, q: a.model(m[1])),
-    (re.compile(r"^/api/endpoints$"), lambda a, m, q: a.endpoints()),
+    (re.compile(r"^/api/models$"), lambda a, m, q: a.cache.get("models", a.models)),
+    (re.compile(r"^/api/models/([\w.-]+)$"), lambda a, m, q: a.cache.get(f"model:{m[1]}", lambda: a.model(m[1]))),
+    (re.compile(r"^/api/endpoints$"), lambda a, m, q: a.cache.get("endpoints", a.endpoints)),
 ]
 ROUTES_POST = [
     (re.compile(r"^/api/runs/([\w.-]+)/cancel$"), lambda a, m: a.cancel(m[1])),

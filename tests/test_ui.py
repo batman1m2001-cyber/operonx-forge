@@ -82,3 +82,45 @@ def test_ui_refuses_other_hosts(ui):
     assert code == 403
     code, _ = call(ui + "/", headers={"Host": "evil.example"})
     assert code == 403
+
+
+def test_cache_serves_stale_then_refreshes_and_actions_clear_it():
+    import time as _t
+    from operonx_forge.ui import Cache
+    c = Cache(fresh_s=0.05, stale_s=10, idle_s=0, warm_every_s=3600)  # no warming in this test
+    calls = []
+
+    def fn():
+        calls.append(1)
+        return len(calls)
+
+    assert c.get("k", fn) == 1                 # first read is made in the request
+    assert c.get("k", fn) == 1 and len(calls) == 1  # fresh: no read
+    _t.sleep(0.1)
+    assert c.get("k", fn) == 1                 # stale: served at once, refreshed behind
+    for _ in range(50):
+        if len(calls) == 2:
+            break
+        _t.sleep(0.02)
+    assert c.get("k", fn) == 2                 # the refreshed value
+    c.clear()                                  # an action: the next read is made in the request
+    assert c.get("k", fn) == 3
+
+
+def test_cache_drops_a_refresh_that_an_action_overtook():
+    import threading
+    from operonx_forge.ui import Cache
+    c = Cache(fresh_s=0, stale_s=10, idle_s=0, warm_every_s=3600)
+    gate, vals = threading.Event(), iter(["old", "slow-refresh"])
+
+    def fn():
+        v = next(vals)
+        if v == "slow-refresh":
+            gate.wait(2)
+        return v
+
+    assert c.get("k", fn) == "old"
+    t = threading.Thread(target=c._refresh, args=("k",)); t.start()
+    c.clear()                                  # cancel/down/... lands while the refresh is in flight
+    gate.set(); t.join()
+    assert "k" not in c._d                     # the pre-action read was not stored
