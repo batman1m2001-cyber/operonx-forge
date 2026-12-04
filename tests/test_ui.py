@@ -1,5 +1,6 @@
 """`forge ui`: the JSON API over a real local run (free), and the checks that keep other sites out."""
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -149,7 +150,7 @@ def test_projects_from_git_add_list_pull_remove(tmp_path, ui, monkeypatch):
     git("add", "-A", cwd=src)
     git("commit", "-q", "-m", "first", cwd=src)
     H = {"X-Forge-UI": "1"}
-    body = {"url": f"file://{src}", "branch": "main", "subdir": "examples/tiny"}
+    body = {"url": src.as_uri(), "branch": "main", "subdir": "examples/tiny"}
 
     assert call(ui + "/api/projects", "POST", body=body)[0] == 403  # no header: what another site could send
     code, raw = call(ui + "/api/projects", "POST", H, body)
@@ -169,8 +170,11 @@ def test_projects_from_git_add_list_pull_remove(tmp_path, ui, monkeypatch):
     assert code == 200 and r["changed"] is True and r["commit"]["subject"] == "second"
     assert json.loads(call(ui + "/api/projects/tiny/pull", "POST", H)[1])["changed"] is False
 
-    assert call(ui + "/api/projects/tiny/remove", "POST", H)[0] == 200
-    assert get(ui + "/api/projects") == []
+    packs = list((tmp_path / "projects" / "tiny" / "repo" / ".git" / "objects").rglob("*"))
+    assert any(f.is_file() and not os.access(f, os.W_OK) for f in packs)  # git's read-only objects: what Windows refused to delete
+    code, raw = call(ui + "/api/projects/tiny/remove", "POST", H)
+    assert code == 200, raw
+    assert get(ui + "/api/projects") == [] and not (tmp_path / "projects" / "tiny").exists()
 
 
 def test_projects_refuse_bad_input(ui):

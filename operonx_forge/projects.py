@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -28,6 +29,21 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$")
 GIT_TIMEOUT_S = 300
+
+
+def _rmtree(path: Path, ignore_errors: bool = False) -> None:
+    """shutil.rmtree that also deletes read-only files: git makes its packs read-only, and Windows refuses to delete those."""
+    def clear_and_retry(fn, p, _exc):
+        os.chmod(p, 0o700)
+        fn(p)
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=clear_and_retry)
+        else:
+            shutil.rmtree(path, onerror=clear_and_retry)
+    except OSError:
+        if not ignore_errors:
+            raise
 
 
 def default_dir() -> Path:
@@ -98,7 +114,7 @@ class Projects:
             if home.exists():
                 raise SpecError(f"there is already a project {name!r}; pick another name or remove it first")
             tmp = self.root / f".{name}.adding"
-            shutil.rmtree(tmp, ignore_errors=True)
+            _rmtree(tmp, ignore_errors=True)
             tmp.mkdir(parents=True)
             try:
                 self._git(["clone", "--depth", "1", "--single-branch", "--branch", branch, "--", url, str(tmp / "repo")], url)
@@ -109,7 +125,7 @@ class Projects:
                 (tmp / "project.json").write_text(json.dumps(meta, indent=1) + "\n")
                 tmp.rename(home)
             except BaseException:
-                shutil.rmtree(tmp, ignore_errors=True)
+                _rmtree(tmp, ignore_errors=True)
                 raise
         return self.get(name)
 
@@ -129,7 +145,7 @@ class Projects:
     def remove(self, name: str) -> dict:
         self._meta(name)
         with self._lock:
-            shutil.rmtree(self.root / name)
+            _rmtree(self.root / name)
         return {"removed": name}
 
     def list(self) -> list[dict]:
