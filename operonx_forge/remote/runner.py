@@ -340,10 +340,62 @@ class Reporter:
                     http_put(self.urls["metrics_put"], self.metrics_path)
                 except Exception:
                     pass
+            gpu = self.work / "gpu.jsonl"
+            if gpu.exists() and self.urls.get("gpu_put"):
+                try:
+                    http_put(self.urls["gpu_put"], gpu)
+                except Exception:
+                    pass
 
     def _loop(self):
         while not self._stop.wait(REPORT_EVERY_S):
             self.flush()
+
+    def stop(self):
+        self._stop.set()
+
+
+GPU_FIELDS = ["utilization.gpu", "memory.used", "memory.total", "power.draw", "temperature.gpu"]
+GPU_EVERY_S = 5
+
+
+class GpuSampler:
+    """nvidia-smi every 5 s into gpu.jsonl ({t, gpus: [{field: value}]}, the pod agent's shape); the Reporter uploads it.
+    Silent and off where there is no nvidia-smi (local runs, `forge check`)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+
+    def start(self):
+        if shutil.which("nvidia-smi"):
+            self.thread.start()
+
+    def sample(self) -> dict | None:
+        q = ["nvidia-smi", "--query-gpu=" + ",".join(GPU_FIELDS), "--format=csv,noheader,nounits"]
+        out = subprocess.run(q, capture_output=True, text=True, timeout=10).stdout.strip().splitlines()
+        gpus = []
+        for line in out:
+            vals = []
+            for v in line.split(","):
+                try:
+                    vals.append(float(v))
+                except ValueError:
+                    vals.append(None)  # "[N/A]" (power on some cards)
+            gpus.append(dict(zip(GPU_FIELDS, vals)))
+        return {"t": round(time.time(), 1), "gpus": gpus} if gpus else None
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                s = self.sample()
+                if s:
+                    with open(self.path, "a") as f:
+                        f.write(json.dumps(s) + "\n")
+            except Exception:
+                pass
+            self._stop.wait(GPU_EVERY_S)
 
     def stop(self):
         self._stop.set()
@@ -569,6 +621,10 @@ class Run:
         self.local = os.environ.get("FORGE_LOCAL_POD") == "1"
         self.deadline = float(os.environ["FORGE_DEADLINE_AT"])
         self.py = sys.executable
+        if self.local and (plan.get("env") or {}).get("FORGE_LOCAL_PYTHON"):
+            # `forge check`: the job runs in the project's own environment, not the one forge itself runs in
+            # (the same only when forge was started from inside the project's venv)
+            self.py = plan["env"]["FORGE_LOCAL_PYTHON"]
         self.timings: dict[str, float] = {}
         self.owns_status = False
         self.in_setup = False
@@ -729,6 +785,7 @@ class Run:
             self.rep.set("crashed", error=f"the container restarted during '{prev.get('phase')}'")
             return 1
         self.rep.start()
+        GpuSampler(self.work / "gpu.jsonl").start()  # GPU use over the run (U4); after a container restart it starts over
         self.in_setup = True
         threading.Thread(target=self._setup_watchdog, daemon=True).start()
         self.rep.set("setup")
@@ -760,7 +817,11 @@ class Run:
         bin_dir = work / "bin"
         bin_dir.mkdir(exist_ok=True)
         if os.name == "posix" and not (bin_dir / "python").exists():
-            (bin_dir / "python").symlink_to(self.py)  # `python` = the interpreter the deps went into
+            # `python` = the interpreter the deps went into. A shim, not a symlink: a venv's python is found
+            # through pyvenv.cfg beside the path it was started from, so a link to .venv/bin/python loses the venv
+            shim = bin_dir / "python"
+            shim.write_text(f'#!/bin/sh\nexec "{self.py}" "$@"\n')
+            shim.chmod(0o755)
         (work / "lib").mkdir(exist_ok=True)
         if plan.get("runtime_url"):
             rt = http_get(plan["runtime_url"])

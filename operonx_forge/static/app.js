@@ -1,11 +1,13 @@
 // The shell, the same as operonx studio's: glass bar with crumbs and the money meter, an icon rail, one framed page.
 import { $, h, s, api, post, toast, money, ago, clearTimers } from "./lib.js";
 import { pageProjects, pageProject } from "./pages/projects.js";
-import { pageRuns, pageRun } from "./pages/runs.js";
+import { pageRuns, pageRun, pageCompare } from "./pages/runs.js";
 import { pagePods } from "./pages/pods.js";
 import { pageModels, pageModel } from "./pages/models.js";
 import { pageEndpoints } from "./pages/endpoints.js";
 import { pageSettings } from "./pages/settings.js";
+import { pageLaunch } from "./pages/launch.js";
+import { pageSession } from "./pages/session.js";
 
 // line icons, drawn like studio's (18px, 1.75 stroke)
 const ICONS = {
@@ -81,9 +83,9 @@ function syncText(r) {
 
 const PAGES = {
   projects: pageProjects, project: pageProject, runs: pageRuns, run: pageRun, pods: pagePods,
-  models: pageModels, model: pageModel, endpoints: pageEndpoints, settings: pageSettings,
+  models: pageModels, model: pageModel, endpoints: pageEndpoints, settings: pageSettings, launch: pageLaunch, session: pageSession, compare: pageCompare,
 };
-const PARENT = { project: "projects", run: "runs", model: "models" };
+const PARENT = { project: "projects", run: "runs", model: "models", launch: "runs", session: "pods", compare: "runs" };
 
 export async function route() {
   clearTimers();
@@ -92,9 +94,10 @@ export async function route() {
   current = PARENT[page] || (PAGES[page] ? page : "projects");
   drawNav(current);
   const crumbs = [h("a", { href: "#/" + current }, LABEL[current])];
-  if (arg && PARENT[page]) crumbs.push(h("span", { class: "sep", "aria-hidden": "true" }, "/"), h("span", { class: "here" }, decodeURIComponent(arg)));
+  const here = page === "compare" ? `Compare ${decodeURIComponent(arg || "").split(",").filter(Boolean).length} runs` : decodeURIComponent(arg || "");
+  if (arg && PARENT[page]) crumbs.push(h("span", { class: "sep", "aria-hidden": "true" }, "/"), h("span", { class: "here" }, here));
   $("#crumbs").replaceChildren(h("span", { class: "sep", "aria-hidden": "true" }, "/"), ...crumbs);
-  document.title = (arg && PARENT[page] ? decodeURIComponent(arg) + " — " : LABEL[current] + " — ") + "operonx forge";
+  document.title = (arg && PARENT[page] ? here + " — " : LABEL[current] + " — ") + "operonx forge";
   $("#frame").scrollTop = 0;
   const main = $("#main"); main.replaceChildren();
   try { await fn(main, arg ? decodeURIComponent(arg) : undefined); }

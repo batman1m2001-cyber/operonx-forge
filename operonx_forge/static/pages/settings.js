@@ -9,10 +9,11 @@ const WHAT = {
 };
 
 export async function pageSettings(main) {
-  const st = await api("/settings");
+  const [st, today] = await Promise.all([api("/settings"), api("/today")]);
   main.append(...head("Settings", { sub: "keys come from Infisical (env dev); add or change them there" }));
   main.append(h("dl", { class: "facts" }, [
     ["storage", st.store], ["compute", st.compute], ["daily spend cap", money(st.daily_cap_usd) + " (FORGE_DAILY_CAP_USD)"],
+    ["today", `${money(today.committed_usd)} committed · ${money(today.left_usd)} left`],
     ["projects on this box", h("span", { class: "mono" }, st.projects_dir)],
   ].map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))));
   main.append(h("h3", {}, "Keys"), h("div", { class: "card" }, Object.entries(st.keys).map(([k, on]) => h("div", { class: "keyrow" },

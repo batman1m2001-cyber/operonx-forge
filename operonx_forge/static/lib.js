@@ -45,6 +45,7 @@ const STATES = {
   succeeded: "good", failed: "critical", crashed: "critical", lost: "critical",
   deadline: "serious", cancelled: "warning", no_capacity: "warning", not_started: "idle",
   ready: "good", down: "idle", new: "idle", RUNNING: "live", EXITED: "idle",
+  started: "good", check_failed: "critical", queued: "idle", ended: "idle", starting: "live", running: "live",
 };
 export function stateBadge(st) {
   return h("span", { class: "state " + (STATES[st] || "live") }, h("i", { "aria-hidden": "true" }), st || "?");
