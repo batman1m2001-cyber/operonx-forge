@@ -31,3 +31,10 @@ Not scheduled. Pick up when real runs show the need.
 - **Serving cold start:** 140-345 s, mostly vLLM start. Try `ENFORCE_EAGER=true` (skips CUDA-graph
   capture) and measure. Also strip Qwen3's empty `<think></think>` (vLLM reasoning parser).
 - **Volume housekeeping:** old versions stay on the global volume (`forge-models`); add pruning once it nears 100 GB.
+
+## Platform (from docs/PLATFORM_PLAN.md)
+
+- **SSH / real terminal into a pod:** a TTY over a websocket through the in-pod agent, or RunPod's SSH with a key the box adds. The plan's U3 console runs commands without a TTY.
+- **Upload a zip** for code not in git.
+- **Pod templates:** saved GPU + image + setup per project.
+- **Multi-user:** accounts instead of one password.
