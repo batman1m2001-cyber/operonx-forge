@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>operonx forge</title>
+<meta name="description" content="Run your own training code on rented RunPod GPUs, keep what it produces in a versioned registry on Cloudflare R2, and serve a trained model as an OpenAI-compatible endpoint that costs nothing while idle.">
+<meta property="og:title" content="operonx forge">
+<meta property="og:description" content="Your training code on rented GPUs. A QLoRA fine-tune end to end for $0.003. Endpoints that cost nothing while idle.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231c1917'/%3E%3Cpath d='M7 12h18l-3 5h-4v6h4v2H10v-2h4v-6h-4z' fill='%23f97316'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --bg: #faf8f5; --panel: #ffffff; --ink: #1c1917; --ink-2: #57534e; --ink-3: #8a837c;
+  --line: #e7e2db; --ember: #ea580c; --ember-soft: #fff1e6; --ok: #15803d;
+  --code-bg: #1c1917; --code-ink: #ece7e1; --code-dim: #a8a29e; --code-key: #fdba74;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12100e; --panel: #1b1815; --ink: #f3efe9; --ink-2: #c3bbb2; --ink-3: #8f877e;
+    --line: #2e2924; --ember: #fb923c; --ember-soft: #2a1a0f; --ok: #4ade80;
+    --code-bg: #0b0a09; --code-ink: #ece7e1; --code-dim: #8f877e; --code-key: #fdba74;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.6 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: inherit; }
+img { max-width: 100%; display: block; }
+code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+h1, h2, h3 { font-family: "Space Grotesk", Inter, system-ui, sans-serif; line-height: 1.15; text-wrap: balance; margin: 0; }
+p { text-wrap: pretty; }
+
+.wrap { max-width: 1080px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+section { padding-block: 72px; border-top: 1px solid var(--line); }
+.eyebrow { font: 500 12px/1 "JetBrains Mono", monospace; letter-spacing: .12em; text-transform: uppercase; color: var(--ember); margin: 0 0 14px; }
+h2 { font-size: clamp(26px, 3.6vw, 36px); font-weight: 600; margin-bottom: 14px; }
+.lede { color: var(--ink-2); max-width: 62ch; margin: 0; font-size: 17px; }
+
+/* top bar */
+header.top { padding-block: 18px; }
+header.top .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font: 600 18px "Space Grotesk", sans-serif; }
+.brand svg { flex: none; }
+.brand span { color: var(--ink-3); font-weight: 500; }
+.nav { display: flex; gap: 22px; align-items: center; font-size: 14px; }
+.nav a { text-decoration: none; color: var(--ink-2); }
+.nav a:hover { color: var(--ink); }
+@media (max-width: 640px) { .nav .hide-sm { display: none; } }
+
+/* hero */
+.hero { padding-block: 56px 72px; }
+.hero h1 { font-size: clamp(36px, 6vw, 64px); font-weight: 700; letter-spacing: -.02em; max-width: 16ch; }
+.hero h1 em { font-style: normal; color: var(--ember); }
+.hero .lede { margin-top: 22px; font-size: 19px; }
+.cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 18px; border-radius: 10px; font-weight: 600; font-size: 15px; text-decoration: none; border: 1px solid var(--line); background: var(--panel); }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.btn:hover { transform: translateY(-1px); }
+.status { margin-top: 28px; font-size: 14px; color: var(--ink-3); }
+.status b { color: var(--ink-2); font-weight: 600; }
+
+/* pipeline */
+.pipe { margin-top: 44px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
+.pipe li { list-style: none; padding: 18px 16px 20px; border-right: 1px solid var(--line); position: relative; min-width: 0; }
+.pipe li:last-child { border-right: 0; }
+.pipe .n { font: 500 11px "JetBrains Mono", monospace; color: var(--ink-3); }
+.pipe .t { font: 600 15px/1.3 "Space Grotesk", sans-serif; margin-top: 6px; }
+.pipe .d { font-size: 13px; color: var(--ink-2); margin-top: 6px; line-height: 1.45; }
+.pipe li.hot { background: var(--ember-soft); }
+@media (max-width: 860px) {
+  .pipe { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pipe li { border-bottom: 1px solid var(--line); }
+  .pipe li:nth-child(2n) { border-right: 0; }
+  .pipe li:nth-last-child(-n+2) { border-bottom: 0; }
+}
+ol.pipe { padding: 0; margin-bottom: 0; }
+
+/* receipt */
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: start; }
+@media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); gap: 32px; } }
+.receipt { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 26px 26px 22px; font-family: "JetBrains Mono", monospace; font-size: 14px; position: relative; }
+.receipt::after { content: ""; position: absolute; left: 0; right: 0; bottom: -9px; height: 10px; background: radial-gradient(circle at 6px -2px, transparent 7px, var(--panel) 7.5px) 0 0 / 12px 10px repeat-x; }
+.receipt .hd { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 12px; padding-bottom: 14px; border-bottom: 1px dashed var(--line); gap: 12px; flex-wrap: wrap; }
+.receipt .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; padding: 16px 0; border-bottom: 1px dashed var(--line); align-items: baseline; }
+.receipt .row .what { color: var(--ink-2); font-family: Inter, sans-serif; font-size: 14px; line-height: 1.5; }
+.receipt .row .amt { font-size: 22px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+.receipt .row .amt small { font-size: 13px; color: var(--ink-3); }
+.receipt .ft { padding-top: 14px; color: var(--ink-3); font-size: 12px; }
+.facts { margin: 22px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.facts li { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); gap: 12px; font-size: 14px; color: var(--ink-2); }
+.facts li b { font: 500 13px "JetBrains Mono", monospace; color: var(--ink); }
+
+/* safety */
+.grid3 { margin-top: 36px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 860px) { .grid3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .grid3 { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; min-width: 0; }
+.card h3 { font-size: 17px; font-weight: 600; display: flex; gap: 10px; align-items: baseline; }
+.card h3 .k { font: 500 11px "JetBrains Mono", monospace; color: var(--ember); }
+.card p { margin: 8px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.55; }
+.card code { font-size: 12.5px; background: var(--ember-soft); padding: 1px 5px; border-radius: 4px; }
+
+/* code */
+pre { margin: 0; background: var(--code-bg); color: var(--code-ink); border-radius: 12px; padding: 20px 22px; overflow-x: auto; font-size: 13px; line-height: 1.65; }
+pre .c { color: var(--code-dim); }
+pre .k { color: var(--code-key); }
+pre .p { color: #fb923c; user-select: none; }
+.codehd { display: flex; justify-content: space-between; align-items: center; font: 500 12px "JetBrains Mono", monospace; color: var(--ink-3); margin: 0 0 10px; }
+.stack { display: grid; gap: 28px; min-width: 0; }
+.stack > div { min-width: 0; }
+.note { font-size: 14px; color: var(--ink-2); margin: 12px 0 0; }
+.note code { font-size: 13px; }
+
+/* shots */
+.shot { margin-top: 36px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--panel); box-shadow: 0 1px 0 var(--line), 0 24px 48px -28px rgba(28,25,23,.35); }
+.shot .bar { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: center; }
+.shot .bar i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.shot .bar span { margin-left: 10px; font: 12px "JetBrains Mono", monospace; color: var(--ink-3); }
+.caption { font-size: 14px; color: var(--ink-3); margin-top: 12px; }
+
+/* setup */
+.req { margin: 22px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+.req li { padding-left: 22px; position: relative; font-size: 15px; color: var(--ink-2); }
+.req li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 8px; height: 8px; border-radius: 2px; background: var(--ember); }
+.req b { color: var(--ink); font-weight: 600; }
+.limits { margin-top: 28px; padding: 18px 20px; border: 1px dashed var(--line); border-radius: 12px; font-size: 14px; color: var(--ink-2); }
+.limits b { color: var(--ink); }
+.limits ul { margin: 8px 0 0; padding-left: 18px; }
+
+footer { border-top: 1px solid var(--line); padding-block: 32px 48px; font-size: 14px; color: var(--ink-3); }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+footer a { color: var(--ink-2); }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/">
+      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1c1917"/><path d="M7 12h18l-3 5h-4v6h4v2H10v-2h4v-6h-4z" fill="#f97316"/></svg>
+      forge <span>by operonx</span>
+    </a>
+    <nav class="nav">
+      <a class="hide-sm" href="#cost">Cost</a>
+      <a class="hide-sm" href="#safety">Safety</a>
+      <a class="hide-sm" href="#setup">Setup</a>
+      <a href="https://forge.operonx.dev">Dashboard ↗</a>
+      <a href="https://github.com/batman1m2001-cyber/operonx-forge">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <p class="eyebrow">Open source · MIT</p>
+    <h1>Your training code on a rented GPU, for <em>fractions of a cent</em>.</h1>
+    <p class="lede">Forge runs your own training code on rented <a href="https://www.runpod.io">RunPod</a> GPUs, keeps what it produces in a versioned registry on Cloudflare R2, and serves a trained model as an OpenAI-compatible endpoint that costs nothing while idle.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/batman1m2001-cyber/operonx-forge">View on GitHub</a>
+      <a class="btn" href="#setup">Set it up</a>
+      <a class="btn" href="https://forge.operonx.dev">Open the dashboard (sign-in)</a>
+    </div>
+    <p class="status"><b>Status:</b> early, built for one person's workflow, but every path has run for real.</p>
+
+    <ol class="pipe" aria-label="How a run flows">
+      <li><div class="n">01</div><div class="t">forge.toml + your code</div><div class="d">Any command. No framework or method is assumed.</div></li>
+      <li><div class="n">02</div><div class="t">forge check</div><div class="d">Free and local: crash after the first checkpoint, resume, verify.</div></li>
+      <li><div class="n">03</div><div class="t">R2</div><div class="d">Code and data go to your own bucket.</div></li>
+      <li class="hot"><div class="n">04</div><div class="t">GPU pod runs it</div><div class="d">Then deletes itself. A deadline lives inside the pod.</div></li>
+      <li><div class="n">05</div><div class="t">Registry</div><div class="d">Versioned outputs with full lineage.</div></li>
+      <li><div class="n">06</div><div class="t">Serverless vLLM</div><div class="d">OpenAI-compatible URL that scales to zero.</div></li>
+    </ol>
+  </div>
+
+  <section id="cost">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">Measured, not estimated</p>
+        <h2>What it actually cost</h2>
+        <p class="lede">Real runs on RunPod Community GPUs. Forge prints the worst case (price × hard deadline) before anything billed starts, and waits for <code>y</code>.</p>
+        <ul class="facts">
+          <li><b>create → RUNNING</b><span>1 s</span></li>
+          <li><b>Qwen3-0.6B download</b><span>1519 MB in 11 s, no token needed</span></li>
+          <li><b>whole job</b><span>30 s on an RTX A4000 at $0.17/h</span></li>
+          <li><b>job end → pod gone</b><span>3 s, the pod deletes itself</span></li>
+        </ul>
+      </div>
+      <div class="receipt" role="table" aria-label="Measured costs">
+        <div class="hd"><span>RUNPOD · COMMUNITY GPUS</span><span>2026-12-01</span></div>
+        <div class="row" role="row"><div class="what" role="cell">QLoRA fine-tune of Qwen3-0.6B, end to end, registered with lineage</div><div class="amt" role="cell">$0.003</div></div>
+        <div class="row" role="row"><div class="what" role="cell">Deadline fires, checkpoint uploaded, pod deletes itself with the laptop idle; then <code>resume</code> and <code>cancel</code></div><div class="amt" role="cell">$0.015 <small>all three</small></div></div>
+        <div class="row" role="row"><div class="what" role="cell">Serverless endpoint: scale to zero, then wake from zero and answer</div><div class="amt" role="cell">149 s <small>cold</small></div></div>
+        <div class="ft">Warm requests answer in under 3 s. Idle endpoints keep 0 workers.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="safety">
+    <div class="wrap">
+      <p class="eyebrow">Safe to leave running</p>
+      <h2>Nothing depends on your laptop staying online</h2>
+      <p class="lede">Every pod carries its own limits. A deadline that lives on the laptop is not a deadline: that lesson cost $1.05 of idle pods, and it is why the rules below exist.</p>
+      <div class="grid3">
+        <div class="card"><h3><span class="k">01</span>Deadline inside the pod</h3><p>The job stops at <code>max_hours</code>; the pod is killed 15 minutes later whatever happens. The time is absolute, so a restart can't extend it.</p></div>
+        <div class="card"><h3><span class="k">02</span>The pod deletes itself</h3><p>When its job ends, fails or hits the deadline.</p></div>
+        <div class="card"><h3><span class="k">03</span>A reconciler</h3><p>Runs at the start of every <code>forge</code> command and deletes any Forge pod that should no longer exist.</p></div>
+        <div class="card"><h3><span class="k">04</span>Asks before billing</h3><p><code>forge run</code> and <code>forge serve up</code> print the worst-case cost and wait for <code>y</code>.</p></div>
+        <div class="card"><h3><span class="k">05</span>No storage keys on pods</h3><p>Pods get only presigned URLs for their own run's files.</p></div>
+        <div class="card"><h3><span class="k">06</span>Zero idle workers</h3><p>A failed start is scaled to zero, and <code>forge sync</code> resets any pinned worker.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap split">
+      <div class="stack">
+        <div>
+          <p class="eyebrow">One config file</p>
+          <h2>Forge doesn't decide how you train</h2>
+          <p class="lede">It moves your code and data to a GPU, runs any command, keeps the outputs with full lineage, and makes sure the GPU stops billing. Every project follows one standard, so any project can be read, checked, run, resumed and deployed the same way.</p>
+        </div>
+        <div>
+          <div class="codehd"><span>forge.toml</span></div>
+<pre><span class="k">[job.train]</span>
+run = <span class="k">"python train.py"</span>   <span class="c"># any command</span>
+max_hours = 2             <span class="c"># enforced inside the pod</span>
+max_price = 0.40          <span class="c"># $/h per GPU: pricier is never rented</span>
+min_vram_gb = 16
+
+<span class="k">[job.train.inputs]</span>
+base = <span class="k">"hf://Qwen/Qwen3-0.6B"</span>
+data = <span class="k">"dataset://my-data@latest"</span>
+
+<span class="k">[job.train.outputs]</span>
+adapter = { kind = <span class="k">"peft-adapter"</span>, base = <span class="k">"base"</span>, register = <span class="k">"my-lora"</span> }
+
+<span class="k">[serve.my-bot]</span>
+model = <span class="k">"my-lora@prod"</span></pre>
+        </div>
+      </div>
+      <div class="stack">
+        <div>
+          <div class="codehd"><span>train, then serve</span></div>
+<pre><span class="p">$ </span>forge check                  <span class="c"># free, local, ~1 min</span>
+<span class="p">$ </span>forge run train --dry-run    <span class="c"># GPUs it would try, worst case</span>
+<span class="p">$ </span>forge run train              <span class="c"># asks, creates the pod, follows the log</span>
+<span class="p">$ </span>forge models
+<span class="p">$ </span>forge tag my-lora@3 prod
+
+<span class="p">$ </span>forge serve up my-bot        <span class="c"># asks, creates, smoke-tests</span>
+<span class="p">$ </span>forge serve warm my-bot      <span class="c"># wake it before apps call it</span>
+<span class="p">$ </span>forge serve test my-bot <span class="k">"Hello"</span></pre>
+          <p class="note"><code>forge check</code> crashes your job right after its first checkpoint, resumes it, and passes only if the run continues instead of starting over. <code>forge run</code> refuses code that hasn't passed.</p>
+        </div>
+        <div>
+          <div class="codehd"><span>your app</span></div>
+<pre><span class="k">from</span> operonx_forge.client <span class="k">import</span> wake
+wake(endpoint_id, os.environ[<span class="k">"RUNPOD_SERVE_KEY"</span>])
+<span class="c"># then any OpenAI client at</span>
+<span class="c"># https://api.runpod.ai/v2/&lt;endpoint_id&gt;/openai/v1</span></pre>
+          <p class="note">Your weights never go to Hugging Face or any other host: workers read them from R2 through a RunPod volume.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ui">
+    <div class="wrap">
+      <p class="eyebrow">forge ui</p>
+      <h2>See what is costing money right now</h2>
+      <p class="lede">A local page for runs with live logs and metric charts, the registry with lineage, endpoints with their live workers, and pods alive with $/h and your balance. Starting anything paid stays in the CLI.</p>
+      <div class="shot">
+        <div class="bar"><i></i><i></i><i></i><span>127.0.0.1:8765 · a QLoRA run, $0.0025</span></div>
+        <img src="img/02-run-qlora-sft-succeeded.png" alt="Forge's run page: a succeeded QLoRA fine-tune on an RTX A4500 costing $0.0025, with loss, grad norm, learning rate and epoch charts, and the training log." loading="lazy" width="1280" height="1740">
+      </div>
+      <p class="caption">A real run: Qwen3-0.6B, 3 epochs, 52 MB adapter registered as <span class="mono">qwen3-0.6b-sft-demo@1</span>.</p>
+    </div>
+  </section>
+
+  <section id="setup">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">Setup</p>
+        <h2>Five minutes, then try it for free</h2>
+        <ul class="req">
+          <li><b>Python 3.11+</b> and <a href="https://docs.astral.sh/uv/">uv</a></li>
+          <li>A <b>RunPod</b> account with credit and an API key</li>
+          <li>A <b>Cloudflare R2</b> bucket and a token limited to it. The first 10 GB are free; downloads cost nothing.</li>
+          <li>A <b>Hugging Face</b> token, if your jobs download models from the Hub</li>
+        </ul>
+        <div class="limits"><b>Limits, plainly</b>
+          <ul>
+            <li>One GPU type per pod and one pod per run; no multi-node training.</li>
+            <li>RunPod only, for both training and serving.</li>
+            <li>One user per registry: no locking between people.</li>
+          </ul>
+        </div>
+      </div>
+      <div>
+        <div class="codehd"><span>terminal</span></div>
+<pre><span class="p">$ </span>git clone https://github.com/batman1m2001-cyber/operonx-forge
+<span class="p">$ </span>cd operonx-forge
+<span class="p">$ </span>uv sync
+<span class="p">$ </span>cp .env.example .env    <span class="c"># R2_*, RUNPOD_API_KEY, HF_TOKEN</span>
+<span class="p">$ </span>uv run forge setup      <span class="c"># checks R2, RunPod, HF; only reads</span>
+
+<span class="c"># free: a local folder instead of R2,</span>
+<span class="c"># local processes instead of pods</span>
+<span class="p">$ </span>uv run forge --local …
+
+<span class="p">$ </span>uv run forge init my-lora --template sft-lora</pre>
+        <p class="note">Two working examples ship with it: <code>hello-gpu</code> (under a tenth of a cent) and <code>qlora-sft</code> (a real QLoRA fine-tune).</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>operonx forge · MIT license</span>
+    <span><a href="https://github.com/batman1m2001-cyber/operonx-forge">github.com/batman1m2001-cyber/operonx-forge</a></span>
+  </div>
+</footer>
+</body>
+</html>
