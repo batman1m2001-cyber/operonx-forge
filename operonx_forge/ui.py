@@ -1,9 +1,9 @@
-"""`forge ui`: a local web page over the same library the CLI uses (D8). Python stdlib only.
+"""`forge ui`: a web page over the same library the CLI uses (D8). Python stdlib only, no build step (PD5).
 
-It watches runs, pods, the registry and endpoints, and can do what stops spending: cancel a run, run the
-reconciler, take an endpoint down. Starting things that cost money (`forge run`, `resume`, `serve up`)
-stays in the CLI, which shows the worst case first. `warm` is the one exception: the page states its cost
-and asks before sending it.
+It holds projects cloned from git (docs/PLATFORM_PLAN.md U1), watches runs, pods, the registry and
+endpoints, and can do what stops spending: cancel a run, run the reconciler, take an endpoint down. `warm`
+states its cost and asks first. Starting billed work from the page comes in U2, behind a daily cap (PD3).
+The page itself is static/: index.html, one CSS file and ES modules.
 
 Only 127.0.0.1 is served. Actions need the `X-Forge-UI` header (a page on another site can't send it
 without a CORS preflight, which this server never approves) and a Host of 127.0.0.1/localhost (DNS
@@ -23,10 +23,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .core import Forge
+from .projects import Projects
 from .serving import DEFAULT_IDLE_S
 from .spec import SpecError
 
-PAGE = Path(__file__).with_name("ui.html")
+STATIC = Path(__file__).with_name("static")
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp"}
+KEYS = ("RUNPOD_API_KEY", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "HF_TOKEN",
+        "HF_TOKEN_READ", "RUNPOD_SERVE_KEY", "GITHUB_TOKEN")
+DEFAULT_DAILY_CAP_USD = 5.0
 SYNC_EVERY_S = 60  # the reconciler runs at most this often from the page (it is cost-safety layer 4)
 LOG_CHUNK = 256 * 1024
 
@@ -112,8 +118,9 @@ class Cache:
 class Api:
     """The page's JSON API: thin wrappers over Forge, returning plain data."""
 
-    def __init__(self, forge: Forge):
+    def __init__(self, forge: Forge, projects: Projects | None = None):
         self.forge = forge
+        self.projects = projects or Projects.from_settings(forge.settings)
         self._sync_at = 0.0
         self._sync_lock = threading.Lock()
         self.last_sync: dict = {}
@@ -178,6 +185,12 @@ class Api:
             m["files"] = (m.get("files") or [])[:200]
         return {"name": name, "aliases": reg.aliases(name), "versions": ms}
 
+    def settings(self) -> dict:
+        st = self.forge.settings
+        return {"keys": {k: bool(st.get(k)) for k in KEYS}, "store": self.forge.store.name, "compute": self.forge.compute.name,
+                "daily_cap_usd": float(st.get("FORGE_DAILY_CAP_USD") or DEFAULT_DAILY_CAP_USD),
+                "projects_dir": str(self.projects.root), "local": not self.forge.can_serve}
+
     def endpoints(self) -> dict:
         if not self.forge.can_serve:
             return {"available": False, "deployments": []}
@@ -193,7 +206,10 @@ class Api:
             deps = list(ex.map(health, deps))
         return {"available": True, "deployments": deps, "idle_default_s": DEFAULT_IDLE_S}
 
-    # --- POST (only things that stop spending, plus warm)
+    # --- POST: projects (free: git on this box), then only things that stop spending, plus warm
+
+    def add_project(self, body: dict) -> dict:
+        return self.projects.add(body.get("url", ""), body.get("branch") or "main", body.get("subdir", ""), body.get("name", ""))
 
     def cancel(self, run_id: str) -> dict:
         try:
@@ -233,12 +249,18 @@ ROUTES_GET = [
     (re.compile(r"^/api/models$"), lambda a, m, q: a.cache.get("models", a.models)),
     (re.compile(r"^/api/models/([\w.-]+)$"), lambda a, m, q: a.cache.get(f"model:{m[1]}", lambda: a.model(m[1]))),
     (re.compile(r"^/api/endpoints$"), lambda a, m, q: a.cache.get("endpoints", a.endpoints)),
+    (re.compile(r"^/api/projects$"), lambda a, m, q: a.projects.list()),
+    (re.compile(r"^/api/projects/([\w.-]+)$"), lambda a, m, q: a.projects.get(m[1])),
+    (re.compile(r"^/api/settings$"), lambda a, m, q: a.settings()),
 ]
 ROUTES_POST = [
-    (re.compile(r"^/api/runs/([\w.-]+)/cancel$"), lambda a, m: a.cancel(m[1])),
-    (re.compile(r"^/api/sync$"), lambda a, m: a.sync()),
-    (re.compile(r"^/api/endpoints/([\w.-]+)/down$"), lambda a, m: a.down(m[1])),
-    (re.compile(r"^/api/endpoints/([\w.-]+)/warm$"), lambda a, m: a.warm(m[1])),
+    (re.compile(r"^/api/projects$"), lambda a, m, b: a.add_project(b)),
+    (re.compile(r"^/api/projects/([\w.-]+)/pull$"), lambda a, m, b: a.projects.pull(m[1])),
+    (re.compile(r"^/api/projects/([\w.-]+)/remove$"), lambda a, m, b: a.projects.remove(m[1])),
+    (re.compile(r"^/api/runs/([\w.-]+)/cancel$"), lambda a, m, b: a.cancel(m[1])),
+    (re.compile(r"^/api/sync$"), lambda a, m, b: a.sync()),
+    (re.compile(r"^/api/endpoints/([\w.-]+)/down$"), lambda a, m, b: a.down(m[1])),
+    (re.compile(r"^/api/endpoints/([\w.-]+)/warm$"), lambda a, m, b: a.warm(m[1])),
 ]
 
 
@@ -251,14 +273,14 @@ def make_handler(api: Api, port: int):
         def log_message(self, fmt, *args):  # quiet: the terminal shows errors only
             pass
 
-        def _send(self, code: int, body: bytes, ctype: str) -> None:
+        def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy",
-                             "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+                             "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -282,17 +304,36 @@ def make_handler(api: Api, port: int):
                         return self._json(500, {"error": f"{type(e).__name__}: {e}"})
             self._json(404, {"error": "not found"})
 
+        def _static(self, path: str) -> None:
+            if self.headers.get("Host") not in hosts:
+                return self._send(403, b"wrong Host", "text/plain")
+            rel = "index.html" if path in ("/", "/index.html") else path[len("/static/"):]
+            f = (STATIC / rel).resolve()
+            if not f.is_relative_to(STATIC.resolve()) or not f.is_file() or f.suffix not in TYPES:
+                return self._send(404, b"not found", "text/plain")
+            # pictures (the mark, the backdrop) are kept a day; code is never cached, so a deploy shows at once
+            image = TYPES[f.suffix].startswith("image/")
+            self._send(200, f.read_bytes(), TYPES[f.suffix], "public, max-age=86400" if image else "no-store")
+
         def do_GET(self):
-            if urlparse(self.path).path in ("/", "/index.html"):
-                if self.headers.get("Host") not in hosts:
-                    return self._send(403, b"wrong Host", "text/plain")
-                return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            path = unquote(urlparse(self.path).path)
+            if path in ("/", "/index.html") or path.startswith("/static/"):
+                return self._static(path)
             self._dispatch(ROUTES_GET, lambda fn, m, q: fn(api, m, q))
 
         def do_POST(self):
             if self.headers.get("X-Forge-UI") != "1":
                 return self._json(403, {"error": "missing X-Forge-UI header"})
-            self._dispatch(ROUTES_POST, lambda fn, m, q: fn(api, m))
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 64 * 1024:
+                return self._json(413, {"error": "body too large"})
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            except ValueError:
+                return self._json(400, {"error": "the body must be JSON"})
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "the body must be a JSON object"})
+            self._dispatch(ROUTES_POST, lambda fn, m, q: fn(api, m, body))
 
     return Handler
 
