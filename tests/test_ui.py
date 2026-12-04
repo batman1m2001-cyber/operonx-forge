@@ -9,22 +9,25 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from conftest import run_to_end
+from operonx_forge import projects as projects_mod
+from operonx_forge.projects import Projects
 from operonx_forge.ui import Api, make_handler
 
 
 @pytest.fixture
-def ui(forge):
+def ui(forge, tmp_path):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), None)
     port = httpd.server_address[1]
-    httpd.RequestHandlerClass = make_handler(Api(forge), port)
+    httpd.RequestHandlerClass = make_handler(Api(forge, Projects(tmp_path / "projects")), port)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{port}"
     httpd.shutdown()
     httpd.server_close()
 
 
-def call(url, method="GET", headers=None):
-    req = urllib.request.Request(url, method=method, headers=headers or {})
+def call(url, method="GET", headers=None, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, method=method, headers=headers or {}, data=data)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, r.read()
@@ -41,7 +44,12 @@ def get(url):
 def test_ui_shows_runs_logs_metrics_and_registry(forge, project, ui):
     info, _ = run_to_end(forge, forge.plan(project, params={"steps": 4}))
     code, page = call(ui + "/")
-    assert code == 200 and b"<title>Forge</title>" in page
+    assert code == 200 and b"<title>operonx forge</title>" in page
+    with urllib.request.urlopen(ui + "/static/forge-glyph.png", timeout=30) as r:  # the mark, kept a day; code is not
+        assert r.headers["Content-Type"] == "image/png" and "max-age" in r.headers["Cache-Control"]
+    code, js = call(ui + "/static/pages/projects.js")
+    assert code == 200 and b"export async function pageProjects" in js
+    assert call(ui + "/static/../ui.py")[0] == 404 and call(ui + "/static/%2e%2e/ui.py")[0] == 404
 
     runs = get(ui + "/api/runs")
     assert [r["run_id"] for r in runs] == [info.run_id] and runs[0]["state"] == "succeeded"
@@ -124,3 +132,54 @@ def test_cache_drops_a_refresh_that_an_action_overtook():
     c.clear()                                  # cancel/down/... lands while the refresh is in flight
     gate.set(); t.join()
     assert "k" not in c._d                     # the pre-action read was not stored
+
+
+def git(*args, cwd):
+    import subprocess
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_projects_from_git_add_list_pull_remove(tmp_path, ui, monkeypatch):
+    from conftest import make_project
+    monkeypatch.setattr(projects_mod, "URL_RE", projects_mod.re.compile(r"^file:///.+$"))  # a local repo stands in for GitHub
+    src = tmp_path / "src"
+    make_project(src / "examples" / "tiny")
+    (src / "examples" / "tiny" / ".env").unlink()
+    git("init", "-q", "-b", "main", cwd=src)
+    git("add", "-A", cwd=src)
+    git("commit", "-q", "-m", "first", cwd=src)
+    H = {"X-Forge-UI": "1"}
+    body = {"url": f"file://{src}", "branch": "main", "subdir": "examples/tiny"}
+
+    assert call(ui + "/api/projects", "POST", body=body)[0] == 403  # no header: what another site could send
+    code, raw = call(ui + "/api/projects", "POST", H, body)
+    p = json.loads(raw)
+    assert code == 200, raw
+    assert p["name"] == "tiny" and p["commit"]["subject"] == "first" and [j["name"] for j in p["jobs"]] == ["train"]
+    assert p["jobs"][0]["checked_at"] is None and p["jobs"][0]["outputs"]["model"]["register"] == "tiny"
+    assert [x["name"] for x in get(ui + "/api/projects")] == ["tiny"]
+    code, raw = call(ui + "/api/projects", "POST", H, body)
+    assert code == 400 and b"already a project" in raw
+
+    (src / "examples" / "tiny" / "NEW.md").write_text("x")
+    git("add", "-A", cwd=src)
+    git("commit", "-q", "-m", "second", cwd=src)
+    code, raw = call(ui + "/api/projects/tiny/pull", "POST", H)
+    r = json.loads(raw)
+    assert code == 200 and r["changed"] is True and r["commit"]["subject"] == "second"
+    assert json.loads(call(ui + "/api/projects/tiny/pull", "POST", H)[1])["changed"] is False
+
+    assert call(ui + "/api/projects/tiny/remove", "POST", H)[0] == 200
+    assert get(ui + "/api/projects") == []
+
+
+def test_projects_refuse_bad_input(ui):
+    H = {"X-Forge-UI": "1"}
+    for body, msg in [({"url": "file:///etc"}, b"https://"), ({"url": "https://github.com/a/b", "branch": "-x"}, b"bad branch"),
+                      ({"url": "https://github.com/a/b", "subdir": "../x"}, b"bad folder"),
+                      ({"url": "https://github.com/a/b --upload-pack=x"}, b"https://")]:
+        code, raw = call(ui + "/api/projects", "POST", H, body)
+        assert code == 400 and msg in raw, raw
+    assert call(ui + "/api/projects/nope/pull", "POST", H)[0] == 400
+    s = get(ui + "/api/settings")
+    assert s["keys"]["GITHUB_TOKEN"] is False and s["daily_cap_usd"] == 5.0
