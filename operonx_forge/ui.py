@@ -2,7 +2,8 @@
 
 It holds projects cloned from git (docs/PLATFORM_PLAN.md U1), watches runs, pods, the registry and
 endpoints, and can do what stops spending: cancel a run, run the reconciler, take an endpoint down. `warm`
-states its cost and asks first. Starting billed work from the page comes in U2, behind a daily cap (PD3).
+states its cost and asks first. Starting a run (U2) goes through launcher.py: worst case confirmed, hard
+ceilings, a daily cap, `forge check` first, every start written to the store (PD3).
 The page itself is static/: index.html, one CSS file and ES modules.
 
 Only 127.0.0.1 is served. Actions need the `X-Forge-UI` header (a page on another site can't send it
@@ -23,6 +24,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .core import Forge
+from .launcher import Launcher, daily_cap
+from .sessions import Sessions
 from .projects import Projects
 from .serving import DEFAULT_IDLE_S
 from .spec import SpecError
@@ -32,7 +35,6 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp"}
 KEYS = ("RUNPOD_API_KEY", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "HF_TOKEN",
         "HF_TOKEN_READ", "RUNPOD_SERVE_KEY", "GITHUB_TOKEN")
-DEFAULT_DAILY_CAP_USD = 5.0
 SYNC_EVERY_S = 60  # the reconciler runs at most this often from the page (it is cost-safety layer 4)
 LOG_CHUNK = 256 * 1024
 
@@ -125,6 +127,10 @@ class Api:
         self._sync_lock = threading.Lock()
         self.last_sync: dict = {}
         self.cache = Cache()
+        self.launcher = Launcher(forge, self.projects.path, on_change=self.cache.clear)
+        self.sessions = Sessions(forge, self.projects.path, reserve_lock=self.launcher._lock, today=self.launcher.today,
+                                 on_change=self.cache.clear)
+        self.launcher.sessions = self.sessions   # pod sessions count toward the same daily cap
 
     def _maybe_sync(self) -> None:
         """Start the safety pass in the background (it takes seconds); the page shows the last finished one."""
@@ -137,6 +143,9 @@ class Api:
     def _sync_now(self) -> None:
         try:
             self.last_sync = self.forge.sync() | {"at": time.time()}
+            reaped = self.sessions.reap()
+            if reaped:
+                self.last_sync["sessions"] = reaped
         except Exception as e:  # never let the safety pass break the page; show it instead
             self.last_sync = {"error": str(e), "at": time.time()}
 
@@ -160,9 +169,19 @@ class Api:
         self._maybe_sync()
         return [i.to_dict() for i in self.forge.list_runs(n)]
 
+    def gpus(self) -> list[dict]:
+        """In-stock GPU types at their lowest price, for the GPU hints ("a smaller card fits, at $x/h")."""
+        out = []
+        for g in self.forge.gpus():
+            prices = [g.price[c] for c in g.price if g.stock.get(c) not in (None, "NONE")]
+            if prices:
+                out.append({"name": g.name, "vram_gb": g.vram_gb, "price": min(prices)})
+        return sorted(out, key=lambda g: g["price"])
+
     def run(self, run_id: str) -> dict:
         info = self.forge.status(run_id)
-        return {"info": info.to_dict(), "spec": self.forge.run_spec(run_id), "metrics": self.forge.metrics(run_id)[-2000:]}
+        return {"info": info.to_dict(), "spec": self.forge.run_spec(run_id), "metrics": self.forge.metrics(run_id)[-2000:],
+                "gpu": self.forge.gpu(run_id)[-6000:]}
 
     def log(self, run_id: str, offset: int) -> dict:
         text, end = self.forge.read_log(run_id, offset)
@@ -188,7 +207,7 @@ class Api:
     def settings(self) -> dict:
         st = self.forge.settings
         return {"keys": {k: bool(st.get(k)) for k in KEYS}, "store": self.forge.store.name, "compute": self.forge.compute.name,
-                "daily_cap_usd": float(st.get("FORGE_DAILY_CAP_USD") or DEFAULT_DAILY_CAP_USD),
+                "daily_cap_usd": daily_cap(st),
                 "projects_dir": str(self.projects.root), "local": not self.forge.can_serve}
 
     def endpoints(self) -> dict:
@@ -222,6 +241,9 @@ class Api:
             self._sync_at = time.time()
         try:
             self.last_sync = self.forge.sync() | {"at": time.time()}
+            reaped = self.sessions.reap()
+            if reaped:
+                self.last_sync["sessions"] = reaped
         finally:
             self.cache.clear()
         return self.last_sync
@@ -252,16 +274,48 @@ ROUTES_GET = [
     (re.compile(r"^/api/projects$"), lambda a, m, q: a.projects.list()),
     (re.compile(r"^/api/projects/([\w.-]+)$"), lambda a, m, q: a.projects.get(m[1])),
     (re.compile(r"^/api/settings$"), lambda a, m, q: a.settings()),
+    (re.compile(r"^/api/projects/([\w.-]+)/jobs/([\w.-]+)/options$"), lambda a, m, q: a.launcher.options(
+        m[1], m[2], gpu=_q(q, "gpu"), max_price=_qf(q, "max_price"), max_hours=_qf(q, "max_hours"))),
+    (re.compile(r"^/api/launches/([\w.-]+)$"), lambda a, m, q: a.launcher.get(m[1])),
+    (re.compile(r"^/api/gpus$"), lambda a, m, q: a.cache.get("gpus", a.gpus, stale_s=300)),
+    (re.compile(r"^/api/today$"), lambda a, m, q: a.launcher.today()),
+    (re.compile(r"^/api/sessions$"), lambda a, m, q: a.sessions.all()),
+    (re.compile(r"^/api/sessions/([\w.-]+)$"), lambda a, m, q: a.sessions.get(m[1])),
+    (re.compile(r"^/api/sessions/([\w.-]+)/exec/(\d+)$"), lambda a, m, q: a.sessions.output(m[1], m[2], int(_qf(q, "offset") or 0))),
+    (re.compile(r"^/api/sessions/([\w.-]+)/gpu$"), lambda a, m, q: a.sessions.gpu_samples(m[1], _qf(q, "since") or 0)),
+    (re.compile(r"^/api/projects/([\w.-]+)/session-options$"), lambda a, m, q: a.sessions.options(
+        m[1], gpu=_q(q, "gpu"), max_price=_qf(q, "max_price"), hours=_qf(q, "hours"))),
 ]
 ROUTES_POST = [
     (re.compile(r"^/api/projects$"), lambda a, m, b: a.add_project(b)),
     (re.compile(r"^/api/projects/([\w.-]+)/pull$"), lambda a, m, b: a.projects.pull(m[1])),
     (re.compile(r"^/api/projects/([\w.-]+)/remove$"), lambda a, m, b: a.projects.remove(m[1])),
+    (re.compile(r"^/api/projects/([\w.-]+)/jobs/([\w.-]+)/run$"), lambda a, m, b: a.launcher.start(m[1], m[2], b)),
     (re.compile(r"^/api/runs/([\w.-]+)/cancel$"), lambda a, m, b: a.cancel(m[1])),
     (re.compile(r"^/api/sync$"), lambda a, m, b: a.sync()),
     (re.compile(r"^/api/endpoints/([\w.-]+)/down$"), lambda a, m, b: a.down(m[1])),
     (re.compile(r"^/api/endpoints/([\w.-]+)/warm$"), lambda a, m, b: a.warm(m[1])),
+    (re.compile(r"^/api/projects/([\w.-]+)/sessions$"), lambda a, m, b: a.sessions.open(m[1], b)),
+    (re.compile(r"^/api/sessions/([\w.-]+)/exec$"), lambda a, m, b: a.sessions.exec(m[1], str(b.get("cmd") or ""))),
+    (re.compile(r"^/api/sessions/([\w.-]+)/exec/(\d+)/stop$"), lambda a, m, b: a.sessions.stop_cmd(m[1], m[2])),
+    (re.compile(r"^/api/sessions/([\w.-]+)/push$"), lambda a, m, b: a.sessions.push(
+        m[1], (lambda p: (lambda x: f"pulled {p}: " + ("new commit " if x["changed"] else "no change, ")
+                                      + ((x.get("commit") or {}).get("sha") or "")[:8])(a.projects.pull(p))) if b.get("pull") else None)),
+    (re.compile(r"^/api/sessions/([\w.-]+)/test$"), lambda a, m, b: a.sessions.test(m[1], b)),
+    (re.compile(r"^/api/sessions/([\w.-]+)/stop$"), lambda a, m, b: a.sessions.stop(m[1])),
 ]
+
+
+def _q(q: dict, key: str) -> str | None:
+    return (q.get(key) or [""])[0].strip() or None
+
+
+def _qf(q: dict, key: str) -> float | None:
+    v = _q(q, key)
+    try:
+        return None if v is None else float(v)
+    except ValueError:
+        raise SpecError(f"{key} must be a number") from None
 
 
 def make_handler(api: Api, port: int):

@@ -1,6 +1,6 @@
 # Platform plan: forge.operonx.dev as the place to run code on RunPod
 
-Status: **rev 1** (2026-12-04), not started. Owner's ask, same day: "a place where I add the git repo of my
+Status: **DONE** 2026-12-04: U1 (#3), U2–U4 (one PR); results at the end (§6). Owner's ask, same day: "a place where I add the git repo of my
 training code, press a button to run it on a pod, connect to the pod through it to test a deployment,
 optimize GPU use. Not only training: training or optimized inference, whatever. No fiddly RunPod
 steps. SSH into the pod: backlog."
@@ -121,3 +121,22 @@ screenshots (desktop + phone).
 
 About 8 h of work over U1–U4, and under $0.10 of GPU in total. Every paid step is a gate above, on
 the cheapest GPU.
+
+## 6. Results (2026-12-04)
+
+- **U1:** projects from git, studio's shell in ember. PR #3.
+- **U2 gate passed:** run `20261204-111503-train-ebbf` started from the page, check on the box, succeeded,
+  `qwen3-0.6b-sft-demo@3` registered, pod gone, **$0.0027**. Found on the way: the runner's `bin/python`
+  symlink lost the venv (a venv is found next to the path started), now an exec shim.
+- **PD4:** the RunPod proxy answers ~25 s after the pod is up; requests up to ~100 s pass, 130 s gets a
+  Cloudflare 524 at ~125 s. Command output is read by offset; the test box times out at 90 s.
+- **U3 gate passed:** session `20261204-111457-de5a` on an RTX A4000: running in 39 s, `nvidia-smi` in the
+  console, `python -m http.server 8000` answered the test box through the proxy (HTTP 200, 576 ms); the
+  page closed, the idle stop (2 min) ended it and deleted the pod in 156 s; **$0.013**.
+- **U4 gate passed:** run `20261204-112256-train-2ec5` (**$0.0025**) and session `20261204-112255-e9e2`
+  (matmul load, 100% busy, **$0.0058**) both show GPU charts and the hint "VRAM peaked at 2.7 (0.9) of
+  16 GB: no cheaper card in stock fits it…", correct: the A4000 is the cheapest card in stock. Compare page
+  with the two runs side by side. The first hint draft counted a sample as used only above 15% of VRAM,
+  which called a 100%-busy small model idle; now any process or busy % counts, and hints need 30 s of
+  samples, not a sample count (runs sample every 5 s, pods every 2 s).
+- **Total GPU spend for U2–U4:** about $0.03.

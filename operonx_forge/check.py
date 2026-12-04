@@ -55,6 +55,17 @@ class CheckReport:
         return ok
 
 
+def uv_bin() -> str | None:
+    """uv, also where its installer puts it: a service's PATH (systemd) usually lacks ~/.local/bin."""
+    found = shutil.which("uv")
+    if found:
+        return found
+    for p in (Path.home() / ".local/bin/uv", Path.home() / ".cargo/bin/uv"):
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
+
+
 def venv_python(root: Path) -> Path:
     return root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
@@ -124,9 +135,14 @@ def check(project_dir: Path | str, job: str | None = None, *, settings=None, pyt
         r.add("§10 deploy config", True, f"[serve.{s.name}] deploys {s.model}" +
               ("" if target in mine else " (a model this project doesn't register: fine if intended)"))
     py = Path(python) if python else venv_python(root)
-    if not python and not py.exists() and (root / "uv.lock").is_file() and shutil.which("uv"):
+    uv = uv_bin()
+    if not python and not py.exists() and (root / "uv.lock").is_file() and uv:
         say(f"no .venv in {root.name}: running `uv sync --frozen` (installs the project's locked dependencies)")
-        subprocess.run(["uv", "sync", "--frozen"], cwd=root)
+        t1 = time.time()
+        p = subprocess.run([uv, "sync", "--frozen"], cwd=root, capture_output=True, text=True)
+        tail = (p.stdout + p.stderr).strip().splitlines()[-6:]
+        say(f"uv sync {'done' if p.returncode == 0 else f'failed (exit {p.returncode})'} in {time.time() - t1:.0f} s"
+            + ("".join("\n  " + line for line in tail) if p.returncode else ""))
     ok &= r.add("E3 environment", py.exists(), f"runs with {py}" if py.exists() else
                 f"no Python environment at {py}: run `uv sync` in the project")
     if not ok:

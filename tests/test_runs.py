@@ -181,3 +181,23 @@ def test_lost_run_when_pod_vanishes(tmp_path):
     f = Forge(store, FakeCompute([]), Settings({}))
     info = f.status(rid)
     assert info.state == "lost" and info.final and info.cost_usd is not None
+
+
+def test_gpu_samples_are_recorded_where_there_is_nvidia_smi(forge, project, tmp_path, monkeypatch):
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "nvidia-smi").write_text("#!/bin/sh\necho '87, 6144, 16376, 140.5, [N/A]'\n")
+    (fake / "nvidia-smi").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")  # the local pod inherits it
+    info, _ = run_to_end(forge, forge.plan(project, params={"steps": 4}))
+    assert info.state == "succeeded"
+    g = forge.gpu(info.run_id)
+    assert g and g[0]["gpus"] == [{"utilization.gpu": 87.0, "memory.used": 6144.0, "memory.total": 16376.0,
+                                   "power.draw": 140.5, "temperature.gpu": None}]
+
+
+def test_no_nvidia_smi_no_gpu_file(forge, project):
+    if runner.shutil.which("nvidia-smi"):
+        pytest.skip("this box has a GPU")
+    info, _ = run_to_end(forge, forge.plan(project, params={"steps": 2}))
+    assert info.state == "succeeded" and forge.gpu(info.run_id) == []

@@ -14,6 +14,7 @@ import json
 import re
 import secrets
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -37,6 +38,8 @@ HEARTBEAT_TIMEOUT_S = 10 * 60  # a pod whose runner went quiet this long is kill
 RUN_ID_RE = re.compile(r"^\d{8}-\d{6}-[a-z0-9._-]+-[0-9a-f]{4}$")
 FINAL_STATES = ("succeeded", "failed", "deadline", "crashed", "cancelled", "lost", "no_capacity", "not_started")
 POD_PREFIX = "forge-"
+BIN_FILES = ("bootstrap.sh", "runner.py", "forge_runtime.py", "agent.py")
+SESSION_PREFIX = "forge-session-"  # pod sessions (sessions.py): their own reaper, never run pods
 
 
 @dataclass
@@ -63,6 +66,8 @@ class RunPlan:
     code_hash: str | None = None       # preset when resuming
     inputs: dict | None = None         # preset (already resolved refs) when resuming
     checked: dict | None = None        # the last passing `forge check` of this code ({code, at}), else None
+    check_skipped: bool = False        # started without a passing check on purpose (`--no-check`, "Skip check")
+    via: str = "cli"                   # who started it: cli | ui
 
 
 @dataclass
@@ -105,8 +110,10 @@ class Forge:
         self.settings = settings or Settings()
         self.registry = Registry(store)
         self._bin: dict[str, str] | None = None
+        self._bin_lock = threading.Lock()
         self._serving: Serving | None = None
         self._jobs: dict[str, bytes] = {}  # job.json is written once at submit and never changed: cached for good
+        self._gpus: tuple[float, list] = (0.0, [])
 
     @classmethod
     def from_env(cls, start: Path | None = None, local: bool = False) -> "Forge":
@@ -120,11 +127,16 @@ class Forge:
 
     # ------------------------------------------------------------------ GPUs and planning
 
-    def gpus(self):
-        return self.compute.gpus()
+    def gpus(self, max_age_s: float = 30):
+        """The GPU catalog with prices and stock. Kept `max_age_s`: the page re-plans on every change of its picker."""
+        at, cat = self._gpus
+        if time.time() - at >= max_age_s or not cat:
+            cat = self.compute.gpus()
+            self._gpus = (time.time(), cat)
+        return cat
 
     def candidates(self, job: Job, gpu: str | None = None) -> list[Candidate]:
-        catalog = self.compute.gpus()
+        catalog = self.gpus()
         clouds = ["community", "secure"] if job.cloud == "any" else [job.cloud]
         wanted = [gpu] if gpu else job.gpu
         out: list[Candidate] = []
@@ -182,6 +194,7 @@ class Forge:
             "run_id": run_id, "project": plan.project, "job": j.to_dict(), "params": plan.params, "code": code_hash,
             "inputs": resolved, "candidates": [asdict(c) for c in plan.candidates], "created_at": time.time(),
             "resume_from": plan.resume_from, "forge_version": self._bin_version(), "checked": plan.checked,
+            "check_skipped": plan.check_skipped, "via": plan.via,
         }
         self.store.put_bytes(base + "job.json", json.dumps(job_doc, indent=1).encode())
 
@@ -199,7 +212,7 @@ class Forge:
                            "urls": {s: [P(f"ckpt/{s}/part-{i:03d}") for i in range(MAX_CHUNKS)] for s in ("a", "b")},
                            **self._restore(plan.resume_from, ttl)},
             "urls": {"status_put": P("status.json"), "status_get": G("status.json"), "log_put": P("run.log"),
-                     "log_get": G("run.log"), "metrics_put": P("metrics.jsonl")},
+                     "log_get": G("run.log"), "metrics_put": P("metrics.jsonl"), "gpu_put": P("gpu.jsonl")},
             "runtime_url": self.store.presign_get(self._bin_keys()["forge_runtime.py"], ttl),
         }
         self.store.put_bytes(base + "pod.json", json.dumps(pod_plan).encode())
@@ -308,20 +321,25 @@ class Forge:
 
     def _bin_version(self) -> str:
         h = hashlib.sha256()
-        for name in ("bootstrap.sh", "runner.py", "forge_runtime.py"):
+        for name in BIN_FILES:
             h.update((REMOTE / name).read_bytes().replace(b"\r\n", b"\n"))
         return h.hexdigest()[:12]
 
     def _bin_keys(self) -> dict[str, str]:
         """runner.py, bootstrap.sh and forge_runtime.py in the store under bin/<content hash>/ (uploaded once)."""
+        with self._bin_lock:  # two starts at once must never see half of it
+            return self._bin_keys_locked()
+
+    def _bin_keys_locked(self) -> dict[str, str]:
         if self._bin is None:
             v = self._bin_version()
-            self._bin = {}
-            for name in ("bootstrap.sh", "runner.py", "forge_runtime.py"):
+            keys = {}
+            for name in BIN_FILES:
                 key = f"bin/{v}/{name}"
                 if self.store.get_bytes(key) is None:
                     self.store.put_bytes(key, (REMOTE / name).read_bytes().replace(b"\r\n", b"\n"))
-                self._bin[name] = key
+                keys[name] = key
+            self._bin = keys
         return self._bin
 
     # ------------------------------------------------------------------ reading runs
@@ -423,6 +441,17 @@ class Forge:
                 pass
         return out
 
+    def gpu(self, run_id: str) -> list[dict]:
+        """The run's GPU samples ({t, gpus}), every 5 s from the runner; empty for local runs and older runs."""
+        data = self.store.get_bytes(f"runs/{run_id}/gpu.jsonl") or b""
+        out = []
+        for line in data.decode(errors="replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+        return out
+
     def follow(self, run_id: str, poll_s: float = 5, offset: int = 0) -> Iterator[dict]:
         """Events until the run ends: {"type": "log", "text"}, {"type": "state", "info"}, {"type": "registered", "versions"}.
         Stopping the iteration (Ctrl-C) only stops watching; the pod keeps its own deadline."""
@@ -489,7 +518,7 @@ class Forge:
                        "code": job["code"], "params": job["params"], "inputs": job["inputs"], "image": job["job"]["image"],
                        "gpu": launch.get("gpu"), "cloud": launch.get("cloud"), "price": launch.get("price"),
                        "job_s": info.timings.get("job_s"), "cost_usd": info.cost_usd, "resume_from": job.get("resume_from"),
-                       "checked": job.get("checked")}
+                       "checked": job.get("checked"), "check_skipped": job.get("check_skipped", False)}
             v = self.registry.register(name=o["register"], kind=o["kind"], index=index, source=f"{run_id}-{name}",
                                        src_keys=[f"runs/{run_id}/out/{name}/part-{i:03d}" for i in range(index["chunks"])],
                                        lineage=lineage, base=base, metrics=info.metrics)
@@ -519,7 +548,7 @@ class Forge:
         now = time.time()
         report = {"killed": [], "registered": {}, "closed": []}
         for pod in self.compute.list_pods():
-            if not pod.name.startswith(POD_PREFIX):
+            if not pod.name.startswith(POD_PREFIX) or pod.name.startswith(SESSION_PREFIX):
                 continue
             run_id = pod.name[len(POD_PREFIX):]
             f = self._files(run_id) if RUN_ID_RE.match(run_id) else {}
@@ -569,10 +598,12 @@ class Forge:
         return None
 
     def pods(self) -> list[dict]:
-        """Forge pods alive on the account, with their run."""
+        """Forge pods alive on the account, with their run or pod session: all of them bill."""
         out = []
         for p in self.compute.list_pods():
-            if p.name.startswith(POD_PREFIX):
+            if p.name.startswith(SESSION_PREFIX):
+                out.append({"pod": asdict(p), "run_id": None, "session_id": p.name[len(SESSION_PREFIX):], "phase": "pod session"})
+            elif p.name.startswith(POD_PREFIX):
                 rid = p.name[len(POD_PREFIX):]
                 out.append({"pod": asdict(p), "run_id": rid,
                             "phase": ((self._files(rid, ("status",)).get("status") or {}).get("phase")) if RUN_ID_RE.match(rid) else None})

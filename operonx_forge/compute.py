@@ -45,7 +45,8 @@ class Compute(Protocol):
 
     def gpus(self) -> list[Gpu]: ...
     def create_pod(self, *, name: str, image: str, gpu_id: str, gpu_count: int, cloud: str, disk_gb: int,
-                   env: dict[str, str], command: str) -> Pod: ...
+                   env: dict[str, str], command: str, ports: list[int] | None = None) -> Pod: ...
+    def proxy_url(self, pod_id: str, port: int) -> str: ...
     def get_pod(self, pod_id: str) -> Pod: ...
     def list_pods(self) -> list[Pod]: ...
     def delete_pod(self, pod_id: str) -> bool: ...
@@ -102,9 +103,11 @@ class RunPodCompute:
                     gpu.stock[c] = g.get("availability") or "NONE"
         return sorted(merged.values(), key=lambda g: min(g.price.values(), default=99))
 
-    def create_pod(self, *, name, image, gpu_id, gpu_count, cloud, disk_gb, env, command) -> Pod:
+    def create_pod(self, *, name, image, gpu_id, gpu_count, cloud, disk_gb, env, command, ports=None) -> Pod:
         body = {"name": name, "image": image, "cloud": cloud.upper(), "gpu": {"id": gpu_id, "count": gpu_count},
                 "disk": disk_gb, "env": env, "entrypoint": ["bash", "-c"], "cmd": [command]}
+        if ports:
+            body["ports"] = [f"{p}/http" for p in ports]  # each one answers at proxy_url (verified 2026-12-04)
         try:
             r = self._call("POST", "/pods", json=body, safe_to_repeat=False)
         except httpx.TransportError:
@@ -116,6 +119,10 @@ class RunPodCompute:
         if r.status_code in (400, 409, 422, 503) and any(w in r.text.lower() for w in ("no longer", "available", "capacity", "instances")):
             raise NoCapacity(r.text[:200])
         return self._pod(self._ok(r))
+
+    @staticmethod
+    def proxy_url(pod_id: str, port: int) -> str:
+        return f"https://{pod_id}-{port}.proxy.runpod.net"
 
     def _pod(self, p: dict) -> Pod:
         gpu = p.get("gpu") or {}
@@ -164,7 +171,7 @@ class LocalCompute:
     def gpus(self) -> list[Gpu]:
         return [Gpu("LOCAL", "local CPU", 0, {"community": 0.0, "secure": 0.0}, {"community": "HIGH", "secure": "HIGH"})]
 
-    def create_pod(self, *, name, image, gpu_id, gpu_count, cloud, disk_gb, env, command) -> Pod:
+    def create_pod(self, *, name, image, gpu_id, gpu_count, cloud, disk_gb, env, command, ports=None) -> Pod:
         if self.fail_next:
             self.fail_next -= 1
             raise NoCapacity("local: simulated no capacity")
@@ -175,13 +182,25 @@ class LocalCompute:
         penv = {**os.environ, **env, "RUNPOD_POD_ID": pod_id, "FORGE_LOCAL_POD": "1", "FORGE_WORK_ROOT": str(self.work_root / "pods"),
                 "PYTHONIOENCODING": "utf-8"}
         console = open(log_dir / f"{pod_id}.console.log", "wb")
-        proc = subprocess.Popen([sys.executable, str(REMOTE / "runner.py")], env=penv, stdout=console, stderr=subprocess.STDOUT)
+        script = "agent.py" if env.get("FORGE_AGENT_TOKEN") else "runner.py"  # a session pod runs the agent
+        proc = subprocess.Popen([sys.executable, str(REMOTE / script)], env=penv, stdout=console, stderr=subprocess.STDOUT)
         limit = float(env["FORGE_DEADLINE_AT"]) + float(env.get("FORGE_GRACE_S", 900)) - time.time()
         timer = threading.Timer(max(limit, 0), proc.kill)
         timer.daemon = True
         timer.start()
         self.pods[pod_id] = {"name": name, "proc": proc, "created": time.time(), "timer": timer, "console": console}
         return Pod(pod_id, name, "RUNNING", time.time(), 0.0, gpu_id)
+
+    @staticmethod
+    def proxy_url(pod_id: str, port: int) -> str:
+        return f"http://127.0.0.1:{port}"
+
+    @staticmethod
+    def free_port() -> int:
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
 
     def get_pod(self, pod_id) -> Pod:
         p = self.pods.get(pod_id)

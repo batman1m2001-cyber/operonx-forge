@@ -1,6 +1,8 @@
 // Projects: repos cloned on this box (docs/PLATFORM_PLAN.md U1).
 import { h, api, post, toast, ago, when, head, table, action, formDialog } from "../lib.js";
 import { setCount } from "../app.js";
+import { runDialog } from "./launch.js";
+import { openPodDialog, sessionsTable } from "./session.js";
 
 const short = (url) => url.replace(/^https:\/\//, "").replace(/^github\.com\//, "").replace(/\.git$/, "");
 const sha7 = (c) => (c && c.sha ? c.sha.slice(0, 7) : "–");
@@ -57,6 +59,7 @@ export async function pageProject(main, name) {
   main.append(...head(p.name, {
     crumb: ["Projects", "#/projects"], sub: p.description || null,
     actions: [
+      h("button", { class: "primary", onclick: () => openPodDialog(p.name), title: "this code on a GPU pod, with a console and port tests here" }, "Open pod"),
       action("Pull", { run: () => post(`/projects/${p.name}/pull`), done: (r) => { toast(r.changed ? `now at ${sha7(r.commit)}` : "already up to date"); reload(); } }),
       action("Remove", { cls: "danger", confirm: `Remove ${p.name} from this box? Only the local clone is deleted: the repo, its runs and models stay.`,
         run: () => post(`/projects/${p.name}/remove`), done: () => { toast(`${p.name} removed`); location.hash = "#/projects"; } }),
@@ -70,11 +73,13 @@ export async function pageProject(main, name) {
     ["pulled", ago(p.pulled_at)],
   ].filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))));
 
+  const mine = (await api("/sessions").catch(() => [])).filter((x) => x.project === p.name);
+  if (mine.length) main.append(h("h3", {}, "Pods"), sessionsTable(mine.slice(0, 5)));
   main.append(h("h3", {}, "Jobs"));
   if (p.error) return main.append(h("div", { class: "card pad" }, h("pre", { class: "err" }, p.error)));
   if (!p.forge_toml) {
     return main.append(h("div", { class: "card empty" }, h("div", { class: "big" }, "No forge.toml"),
-      h("div", {}, "This repo can still be opened on a pod to try it (Pods, coming next).")));
+      h("div", {}, "Without one there are no jobs to run, but Open pod puts this code on a GPU with a console here.")));
   }
   main.append(table([
     { label: "job", cell: (j) => h("b", {}, j.name) },
@@ -84,7 +89,7 @@ export async function pageProject(main, name) {
     { label: "max hours", num: true, cell: (j) => String(j.max_hours) },
     { label: "outputs", cell: (j) => Object.entries(j.outputs).map(([k, o]) => h("span", { class: "chip" }, o.register ? `${k} → ${o.register}` : k)) },
     { label: "check", cell: (j) => j.checked_at ? h("span", { class: "chip good", title: when(j.checked_at) }, "✓ passed " + ago(j.checked_at)) : h("span", { class: "chip" }, "not checked") },
-    { label: "", cell: () => h("button", { class: "primary small", disabled: true, title: "Running from the page comes in the next update" }, "Run") },
+    { label: "", cell: (j) => h("button", { class: "primary small", onclick: () => runDialog(p.name, j.name) }, "Run") },
   ], p.jobs));
   if (p.serve.length) main.append(h("h3", {}, "Deployments"), h("div", { class: "row" }, p.serve.map((n) => h("span", { class: "chip" }, n))));
 }

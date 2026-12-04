@@ -5,6 +5,7 @@ Pods never get these credentials: they get presigned URLs (file:// URLs for the 
 from __future__ import annotations
 
 import os
+import threading
 import shutil
 from pathlib import Path
 from typing import Protocol
@@ -136,7 +137,7 @@ class DirStore:
                 return True
             except FileExistsError:
                 return False
-        tmp = p.with_name(p.name + ".tmp")
+        tmp = p.with_name(f"{p.name}.{os.getpid()}-{threading.get_ident()}.tmp")  # unique: two writers of one key never share it
         tmp.write_bytes(data)
         os.replace(tmp, p)
         return True

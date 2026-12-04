@@ -130,6 +130,7 @@ def cmd_run(forge: Forge, args) -> int:
                   "the code was not checked.", file=sys.stderr)
             return 1
         print("warning: running code that has not passed `forge check` (--no-check); its lineage records that")
+        plan.check_skipped = True
     return launch(forge, plan, args)
 
 
@@ -215,7 +216,7 @@ def cmd_ps(forge: Forge, args) -> int:
         pod = p["pod"]
         age = f"{(time.time() - pod['created_at']) / 60:.0f} min" if pod.get("created_at") else "-"
         print(f"{pod['id']:<16} {pod['status']:<10} {(pod.get('gpu') or '-')[:24]:<24} ${pod.get('cost_per_hr') or 0}/h  {age:>8}  "
-              f"run {p['run_id']} [{p['phase'] or '?'}]")
+              + (f"run {p['run_id']} [{p['phase'] or '?'}]" if p['run_id'] else f"session {p.get('session_id')}"))
     return 0
 
 
