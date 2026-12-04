@@ -105,3 +105,9 @@ Then run it as a service: `cloudflared service install`, or a unit running `clou
 - The top bar shows the daily cap.
 - Pod sessions live in memory: a restart forgets open sessions. Their pods still stop on their own
   (idle stop and deadline run inside the pod).
+
+## 4. The operonx.dev product page
+
+A static page in `site/` (index.html + img/). Serve it with any static server, e.g.
+`python3 -m http.server 8810 --bind 127.0.0.1 --directory site`, and add a tunnel rule
+`hostname: operonx.dev → http://127.0.0.1:8810` above the 404 fallback.
